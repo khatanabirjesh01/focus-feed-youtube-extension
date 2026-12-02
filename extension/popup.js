@@ -1431,6 +1431,8 @@
   function initPopup() {
     chrome.storage.local.get(null, (stored) => {
       config = Object.assign({}, DEFAULT_CONFIG, stored || {});
+      if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
+      if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
       // Ensure fields exist and include any newly added default categories
       if (!config.fields || typeof config.fields !== 'object') {
         config.fields = JSON.parse(JSON.stringify(DEFAULT_FIELDS));

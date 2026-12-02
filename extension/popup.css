@@ -375,7 +375,7 @@ body {
 }
 
 .ad-ff-select:focus {
-  border-color: var(--accent);
+  border-color: var(--accent-red);
 }
 
 /* Badges */

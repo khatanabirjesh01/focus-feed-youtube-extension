@@ -844,84 +844,472 @@
     feedBannerDismissed = false;
     // Force recheck on new page navigation
     scheduleCardFilter(true);
+    // Re-attach ad observer if player was mounted/swapped during SPA navigation
+    ensureAdPlayerObserver();
+    processAdPlayback();
   }
 
   // =========================================================================
   // 8. YouTube Video Ad Skip & Fast-Forward Engine
   // =========================================================================
-  let wasMutedByAdEngine = false;
+  const AD_SELECTORS = {
+    activeAdPlayer: [
+      '#movie_player.ad-showing',
+      '#movie_player.ad-interrupting',
+      '.html5-video-player.ad-showing',
+      '.html5-video-player.ad-interrupting'
+    ].join(', '),
+    adOverlayControls: [
+      '.ytp-ad-preview-container',
+      '.ytp-preview-ad',
+      '.ytp-ad-skip-button-container',
+      '.ytp-skip-ad',
+      '.ytp-ad-duration-remaining',
+      '.ytp-ad-simple-ad-badge',
+      '.ytp-ad-player-overlay-instream-info',
+      '.ytp-ad-player-overlay-skip-or-preview',
+      '.ytp-ad-player-overlay-layout__skip-or-preview-container'
+    ].join(', '),
+    skipButtons: [
+      '.ytp-skip-ad-button',
+      '.ytp-ad-skip-button',
+      '.ytp-ad-skip-button-modern',
+      'button[id^="skip-button"]',
+      '[id^="skip-button"] button',
+      '.ytp-skip-ad button',
+      '.ytp-ad-skip-button-container button',
+      '.ytp-ad-skip-button-slot button',
+      '.ytp-ad-player-overlay-layout__skip-or-preview-container button',
+      '.ytp-ad-survey-interstitial-action-button',
+      'button[class*="skip-ad"]',
+      'button[class*="ad-skip"]',
+      '[role="button"][class*="skip-ad"]',
+      '[role="button"][class*="ad-skip"]'
+    ].join(', '),
+    previewContainers: '.ytp-ad-preview-container, .ytp-preview-ad, .ytp-ad-preview-text',
+    overlayContainers: '.video-ads, .ytp-ad-module, .ytp-ad-player-overlay, .ytp-ad-player-overlay-layout',
+    overlayCloseButtons: [
+      '.ytp-ad-overlay-close-button',
+      '.ytp-ad-overlay-close-container button'
+    ].join(', ')
+  };
+
+  const adState = {
+    inAd: false,
+    adStartedAt: 0,
+    didMute: false,
+    savedPlaybackRate: null,
+    video: null,
+    skipClickedAt: 0,
+    lastSkipClickAt: 0,
+    lastClickedBtn: null,
+    lastSeekAt: 0,
+    seekAttempts: 0,
+    lastObservedTime: 0,
+    lastObservedDuration: 0,
+    lastNormalTime: 0,
+    lastNormalDuration: 0
+  };
+
+  let observedAdPlayer = null;
+  let adPlayerObserver = null;
+  let adCheckQueued = false;
+
+  /**
+   * Returns true only when an element and its ancestor chain are laid out and visible.
+   */
+  function isElementVisible(el) {
+    if (!el || !el.isConnected) return false;
+    let curr = el;
+    for (let depth = 0; curr && curr !== document.documentElement && depth < 10; depth++) {
+      const style = window.getComputedStyle(curr);
+      if (style.display === 'none' || style.visibility === 'hidden') {
+        return false;
+      }
+      curr = curr.parentElement;
+    }
+    const rect = el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
+  }
+
+  /**
+   * Resolves the active YouTube player and its primary HTML5 video element.
+   */
+  function getActivePlayerAndVideo() {
+    const adPlayer = document.querySelector(AD_SELECTORS.activeAdPlayer);
+    const player = adPlayer ||
+                   document.getElementById('movie_player') ||
+                   document.querySelector('.html5-video-player');
+    if (!player) return { player: null, video: null };
+
+    const video = player.querySelector('video.html5-main-video') || player.querySelector('video');
+    return { player, video };
+  }
+
+  /**
+   * Detects whether an interrupting video ad is currently active inside player.
+   * Avoids false positives from empty/banner containers in .ytp-ad-module.
+   */
+  function isVideoAdActive(player) {
+    if (!player) return false;
+    if (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) {
+      return true;
+    }
+
+    const controls = player.querySelectorAll(AD_SELECTORS.adOverlayControls);
+    for (let i = 0; i < controls.length; i++) {
+      const ctrl = controls[i];
+      if (isElementVisible(ctrl) && (ctrl.textContent.trim().length > 0 || ctrl.querySelector('button'))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Validates that a skip button candidate is visible, enabled, and not a countdown placeholder.
+   */
+  function isClickableSkipButton(el) {
+    if (!el || !isElementVisible(el)) return false;
+    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
+    if (el.closest(AD_SELECTORS.previewContainers)) return false;
+
+    const style = window.getComputedStyle(el);
+    if (style.pointerEvents === 'none') return false;
+
+    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
+    const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    const label = text || aria;
+
+    // Ignore pure numeric countdowns or "Skip in 5" placeholders in either text or aria-label
+    if (
+      /^\d+$/.test(label) ||
+      /\bskip\b.*\bin\s+\d+/i.test(text) ||
+      /\bskip\b.*\bin\s+\d+/i.test(aria)
+    ) {
+      return false;
+    }
+
+    return true;
+  }
+
+  /**
+   * Finds the visible, interactive Skip Ad button inside the active player.
+   */
+  function findVisibleSkipButton(player) {
+    const scope = player || document;
+    const candidates = scope.querySelectorAll(AD_SELECTORS.skipButtons);
+
+    for (let i = 0; i < candidates.length; i++) {
+      let btn = candidates[i];
+      if (!btn.matches('button, [role="button"]')) {
+        const inner = btn.querySelector('button, [role="button"]');
+        if (inner) btn = inner;
+      }
+      if (isClickableSkipButton(btn)) {
+        return btn;
+      }
+    }
+
+    // Fallback: match visible buttons inside ad overlay containers by label text
+    const overlayButtons = scope.querySelectorAll(
+      '.video-ads button, .ytp-ad-module button, .ytp-ad-player-overlay button, .ytp-ad-player-overlay-layout button, .video-ads [role="button"], .ytp-ad-module [role="button"]'
+    );
+    for (let i = 0; i < overlayButtons.length; i++) {
+      const btn = overlayButtons[i];
+      if (!isClickableSkipButton(btn)) continue;
+      const text = (btn.textContent || '').replace(/\s+/g, ' ').trim();
+      const aria = (btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+      if (/^skip(?:\s+ads?)?$/i.test(text) || /^skip(?:\s+ads?)?\b/i.test(aria)) {
+        return btn;
+      }
+    }
+
+    return null;
+  }
+
+  /**
+   * Dispatches pointer/mouse sequence followed by a single native click.
+   */
+  function triggerSkipButtonClick(btn) {
+    if (!btn) return false;
+    try {
+      const rect = btn.getBoundingClientRect();
+      const clientX = rect.left + rect.width / 2;
+      const clientY = rect.top + rect.height / 2;
+      const baseOpts = {
+        bubbles: true,
+        cancelable: true,
+        view: window,
+        clientX,
+        clientY,
+        screenX: clientX,
+        screenY: clientY,
+        button: 0,
+        buttons: 1
+      };
+
+      if (typeof PointerEvent === 'function') {
+        btn.dispatchEvent(new PointerEvent('pointerover', baseOpts));
+        btn.dispatchEvent(new PointerEvent('pointerenter', Object.assign({}, baseOpts, { bubbles: false })));
+        btn.dispatchEvent(new PointerEvent('pointerdown', baseOpts));
+      }
+      btn.dispatchEvent(new MouseEvent('mouseover', baseOpts));
+      btn.dispatchEvent(new MouseEvent('mousedown', baseOpts));
+      if (typeof PointerEvent === 'function') {
+        btn.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, baseOpts, { buttons: 0 })));
+      }
+      btn.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseOpts, { buttons: 0 })));
+      btn.click();
+      return true;
+    } catch (_) {
+      try {
+        btn.click();
+        return true;
+      } catch (__) {
+        return false;
+      }
+    }
+  }
+
+  /**
+   * Closes static banner overlay ads on top of regular videos.
+   */
+  function dismissStaticOverlayAds(player) {
+    if (!player) return;
+    const closeButtons = player.querySelectorAll(AD_SELECTORS.overlayCloseButtons);
+    for (let i = 0; i < closeButtons.length; i++) {
+      const btn = closeButtons[i];
+      if (isElementVisible(btn)) {
+        triggerSkipButtonClick(btn);
+      }
+    }
+  }
+
+  function muteAdVideo(video) {
+    if (!video) return;
+    if (!adState.didMute && !video.muted) {
+      video.muted = true;
+      adState.didMute = true;
+    }
+  }
+
+  function accelerateAdVideo(video, targetRate) {
+    if (!video || !isFinite(targetRate) || targetRate <= 1) return;
+    if (adState.savedPlaybackRate === null) {
+      adState.savedPlaybackRate = isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1.0;
+    }
+    if (video.playbackRate !== targetRate) {
+      video.playbackRate = targetRate;
+    }
+  }
+
+  function restoreAdMediaState(currentVideo) {
+    const videos = currentVideo && adState.video && currentVideo !== adState.video
+      ? [currentVideo, adState.video]
+      : [currentVideo || adState.video];
+
+    for (let i = 0; i < videos.length; i++) {
+      const v = videos[i];
+      if (!v) continue;
+      if (adState.didMute) v.muted = false;
+      if (adState.savedPlaybackRate !== null) v.playbackRate = adState.savedPlaybackRate;
+    }
+
+    adState.inAd = false;
+    adState.adStartedAt = 0;
+    adState.didMute = false;
+    adState.savedPlaybackRate = null;
+    adState.video = null;
+    adState.skipClickedAt = 0;
+    adState.lastSkipClickAt = 0;
+    adState.lastClickedBtn = null;
+    adState.lastSeekAt = 0;
+    adState.seekAttempts = 0;
+    adState.lastObservedTime = 0;
+    adState.lastObservedDuration = 0;
+  }
 
   function processAdPlayback() {
-    if (!config.enabled) return;
+    adCheckQueued = false;
     try {
-      // Detect player and active video element
-      const player = document.getElementById('movie_player');
-      const video = player ? player.querySelector('video') : document.querySelector('video.html5-main-video');
-      if (!player || !video) return;
+      const { player, video } = getActivePlayerAndVideo();
 
-      // Check if an ad is currently playing on YouTube
-      const isAdShowing = player.classList.contains('ad-showing') ||
-                          player.classList.contains('ad-interrupting') ||
-                          Boolean(document.querySelector('.video-ads.ytp-ad-module:not(:empty)'));
-
-      if (isAdShowing) {
-        // 1. Auto-Skip Feature
-        if (config.adSkip) {
-          // Try clicking YouTube's native skip button if available
-          const skipBtn = document.querySelector(
-            '.ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-skip-ad-button, button.ytp-ad-skip-button-text, [id^="skip-button:"] button, .ytp-ad-skip-button-slot button'
-          );
-          if (skipBtn) {
-            skipBtn.click();
-          } else if (isFinite(video.duration) && video.duration > 0 && video.currentTime < video.duration - 0.1) {
-            // Seek to completion to trigger YouTube's ad completion event
-            video.currentTime = video.duration - 0.05;
-          }
+      if (!config.enabled || (!config.adSkip && !config.adFastForward)) {
+        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(video);
         }
+        return;
+      }
 
-        // 2. Fast-Forward Acceleration Fallback Feature
-        if (config.adFastForward) {
-          const targetRate = parseFloat(config.adFastForwardRate) || 4;
-          if (video.playbackRate !== targetRate) {
-            if (!wasMutedByAdEngine) {
-              wasMutedByAdEngine = !video.muted;
-              video.muted = true; // Mute high-speed ad audio
+      if (!player || !video) {
+        if (adState.inAd) {
+          restoreAdMediaState(null);
+        }
+        return;
+      }
+
+      // Close non-video overlay banner ads without disturbing playback
+      if (config.adSkip) {
+        dismissStaticOverlayAds(player);
+      }
+
+      const adShowing = isVideoAdActive(player);
+      if (!adShowing) {
+        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(video);
+        }
+        // Track normal video timeline so mid-roll ad transitions never seek the main video
+        if (isFinite(video.currentTime)) adState.lastNormalTime = video.currentTime;
+        if (isFinite(video.duration) && video.duration > 0) adState.lastNormalDuration = video.duration;
+        return;
+      }
+
+      adState.video = video;
+      const now = Date.now();
+      const dur = isFinite(video.duration) ? video.duration : 0;
+      const cur = isFinite(video.currentTime) ? video.currentTime : 0;
+
+      // Detect pod transitions (e.g., Ad 1 of 2 -> Ad 2 of 2 without ad-showing dropping)
+      const isPodTransition = adState.inAd && (
+        (adState.lastObservedTime > 2.0 && cur < 1.0) ||
+        (dur > 0 && adState.lastObservedDuration > 0 && Math.abs(dur - adState.lastObservedDuration) > 0.5)
+      );
+
+      if (!adState.inAd || isPodTransition) {
+        adState.inAd = true;
+        adState.adStartedAt = now;
+        adState.skipClickedAt = 0;
+        adState.lastSkipClickAt = 0;
+        adState.lastClickedBtn = null;
+        adState.lastSeekAt = 0;
+        adState.seekAttempts = 0;
+      }
+      if (dur > 0) adState.lastObservedDuration = dur;
+
+      // 1. Auto-Skip Feature
+      if (config.adSkip) {
+        const skipBtn = findVisibleSkipButton(player);
+        if (skipBtn) {
+          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 350) {
+            triggerSkipButtonClick(skipBtn);
+            adState.lastClickedBtn = skipBtn;
+            adState.lastSkipClickAt = now;
+            if (!adState.skipClickedAt) {
+              adState.skipClickedAt = now;
             }
-            video.playbackRate = targetRate;
           }
         }
-      } else {
-        // Ad is no longer playing: restore audio and normal playback rate
-        if (wasMutedByAdEngine) {
-          video.muted = false;
-          wasMutedByAdEngine = false;
+
+        // Fall back to fast-seeking if no skip button is visible yet OR if YouTube ignored the synthetic click
+        const skipClickFailed = Boolean(skipBtn && adState.skipClickedAt && (now - adState.skipClickedAt) >= 350);
+        if (!skipBtn || skipClickFailed) {
+          muteAdVideo(video);
+
+          // Guard against seeking the main video during the brief mid-roll MSE buffer swap
+          const stillOnMainTimeline = adState.lastNormalDuration > 0 &&
+            Math.abs(dur - adState.lastNormalDuration) < 0.2 &&
+            Math.abs(cur - adState.lastNormalTime) < 1.0 &&
+            (now - adState.adStartedAt) < 1500;
+
+          const isAdMediaReady = !stillOnMainTimeline && (
+            (video.readyState >= 2 && cur < 2.0) ||
+            (now - adState.adStartedAt >= 180)
+          );
+
+          if (video.readyState >= 1 && dur > 0 && isAdMediaReady && !video.seeking && (now - adState.lastSeekAt) >= 280 && cur < dur) {
+            video.currentTime = cur < dur - 0.15 ? Math.max(0, dur - 0.05) : dur;
+            if (video.paused && !video.ended) {
+              video.play().catch(() => {});
+            }
+            adState.lastSeekAt = now;
+            adState.seekAttempts++;
+          }
+
+          // Anti-seek / isTrusted fallback: accelerate ad at 16x while muted
+          if (adState.seekAttempts >= 2 || skipClickFailed) {
+            const boostRate = Math.max(parseFloat(config.adFastForwardRate) || 16, 16);
+            accelerateAdVideo(video, boostRate);
+          }
         }
-        if (video.playbackRate > 2.0 && config.adFastForward) {
-          video.playbackRate = 1.0;
+      }
+
+      // Record time after any seek so pod transitions vs rejected seeks are distinguished accurately
+      adState.lastObservedTime = isFinite(video.currentTime) ? video.currentTime : cur;
+
+      // 2. Ad Fast-Forward Feature
+      if (config.adFastForward) {
+        muteAdVideo(video);
+        const targetRate = parseFloat(config.adFastForwardRate) || 4;
+        if (adState.savedPlaybackRate === null || video.playbackRate < targetRate) {
+          accelerateAdVideo(video, targetRate);
         }
       }
     } catch (_) {}
+  }
+
+  function queueAdCheck() {
+    if (adCheckQueued) return;
+    adCheckQueued = true;
+    requestAnimationFrame(processAdPlayback);
+  }
+
+  function ensureAdPlayerObserver() {
+    const { player } = getActivePlayerAndVideo();
+    if (!player || player === observedAdPlayer) return;
+
+    if (adPlayerObserver) {
+      adPlayerObserver.disconnect();
+    }
+    observedAdPlayer = player;
+    adPlayerObserver = new MutationObserver(() => {
+      if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
+      if (
+        adState.inAd ||
+        player.classList.contains('ad-showing') ||
+        player.classList.contains('ad-interrupting')
+      ) {
+        queueAdCheck();
+      }
+    });
+    adPlayerObserver.observe(player, {
+      attributes: true,
+      attributeFilter: ['class'],
+      childList: true,
+      subtree: true
+    });
   }
 
   // =========================================================================
   // 9. Storage & Runtime Messaging Listeners
   // =========================================================================
 
+  /**
+   * Merges stored settings with DEFAULT_CONFIG and ensures required fields exist.
+   */
+  function applyStoredConfig(stored) {
+    config = Object.assign({}, DEFAULT_CONFIG, stored);
+    if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
+    if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
+    if (config.fields && typeof config.fields === 'object') {
+      for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
+        if (!config.fields[id]) config.fields[id] = defaultField;
+      }
+    }
+  }
+
   // Listen to storage changes to re-evaluate immediately without reloading
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
 
     chrome.storage.local.get(DEFAULT_CONFIG, (stored) => {
-      config = Object.assign({}, DEFAULT_CONFIG, stored);
-      if (config.fields && typeof config.fields === 'object') {
-        for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
-          if (!config.fields[id]) config.fields[id] = defaultField;
-        }
-      }
+      applyStoredConfig(stored);
       applyLayer1Classes(config);
       checkShortsRedirect(config);
       // Re-evaluate all visible/checked cards immediately
       filterAllCards(true);
+      // Re-evaluate active ad playback immediately (including restoring audio/rate if disabled)
+      processAdPlayback();
     });
   });
 
@@ -939,18 +1327,13 @@
   });
 
   // =========================================================================
-  // 9. Initialization (Runs at document_start)
+  // 10. Initialization (Runs at document_start)
   // =========================================================================
 
   function initialize() {
     // 1. Initial Storage Retrieval
     chrome.storage.local.get(DEFAULT_CONFIG, (stored) => {
-      config = Object.assign({}, DEFAULT_CONFIG, stored);
-      if (config.fields && typeof config.fields === 'object') {
-        for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
-          if (!config.fields[id]) config.fields[id] = defaultField;
-        }
-      }
+      applyStoredConfig(stored);
 
       // Apply Layer 1 toggles immediately on document.documentElement
       applyLayer1Classes(config);
@@ -964,15 +1347,36 @@
         subtree: true
       });
 
-      // Filter cards when DOM content is loaded
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', () => filterAllCards(true));
-      } else {
+      // Filter cards and attach player ad observer when DOM content is ready
+      const onDomReady = () => {
         filterAllCards(true);
+        ensureAdPlayerObserver();
+        processAdPlayback();
+      };
+
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', onDomReady);
+      } else {
+        onDomReady();
       }
 
+      // React immediately to video metadata/end transitions during ad playback
+      const onAdVideoEvent = (e) => {
+        if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
+        if (e.target && e.target.tagName === 'VIDEO') {
+          ensureAdPlayerObserver();
+          queueAdCheck();
+        }
+      };
+      document.addEventListener('loadedmetadata', onAdVideoEvent, true);
+      document.addEventListener('durationchange', onAdVideoEvent, true);
+      document.addEventListener('ended', onAdVideoEvent, true);
+
       // Start continuous background ad detection and skip/fast-forward processing
-      setInterval(processAdPlayback, 250);
+      setInterval(() => {
+        ensureAdPlayerObserver();
+        processAdPlayback();
+      }, 200);
     });
 
     // 2. Attach SPA Navigation Listeners (YouTube Custom Events)
