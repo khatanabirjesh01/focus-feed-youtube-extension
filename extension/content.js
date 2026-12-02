@@ -876,6 +876,7 @@
       '.ytp-ad-skip-button-modern',
       'button[id^="skip-button"]',
       '[id^="skip-button"] button',
+      '[id^="skip-button"]',
       '.ytp-skip-ad button',
       '.ytp-ad-skip-button-container button',
       '.ytp-ad-skip-button-slot button',
@@ -896,19 +897,14 @@
 
   const adState = {
     inAd: false,
-    adStartedAt: 0,
+    preAdMuted: false,
     didMute: false,
     savedPlaybackRate: null,
     video: null,
-    skipClickedAt: 0,
     lastSkipClickAt: 0,
     lastClickedBtn: null,
-    lastSeekAt: 0,
-    seekAttempts: 0,
     lastObservedTime: 0,
-    lastObservedDuration: 0,
-    lastNormalTime: 0,
-    lastNormalDuration: 0
+    lastObservedDuration: 0
   };
 
   let observedAdPlayer = null;
@@ -921,9 +917,9 @@
   function isElementVisible(el) {
     if (!el || !el.isConnected) return false;
     let curr = el;
-    for (let depth = 0; curr && curr !== document.documentElement && depth < 10; depth++) {
+    while (curr && curr !== document.documentElement) {
       const style = window.getComputedStyle(curr);
-      if (style.display === 'none' || style.visibility === 'hidden') {
+      if (style.display === 'none' || style.visibility === 'hidden' || parseFloat(style.opacity) === 0) {
         return false;
       }
       curr = curr.parentElement;
@@ -1020,7 +1016,7 @@
       if (!isClickableSkipButton(btn)) continue;
       const text = (btn.textContent || '').replace(/\s+/g, ' ').trim();
       const aria = (btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-      if (/^skip(?:\s+ads?)?$/i.test(text) || /^skip(?:\s+ads?)?\b/i.test(aria)) {
+      if (/^skip\b/i.test(text) || /^skip\b/i.test(aria)) {
         return btn;
       }
     }
@@ -1088,10 +1084,17 @@
 
   function muteAdVideo(video) {
     if (!video) return;
-    if (!adState.didMute && !video.muted) {
+    if (!adState.preAdMuted && !video.muted) {
       video.muted = true;
       adState.didMute = true;
     }
+  }
+
+  function unmuteAdVideo(video) {
+    if (!adState.didMute) return;
+    if (video) video.muted = adState.preAdMuted;
+    if (adState.video && adState.video !== video) adState.video.muted = adState.preAdMuted;
+    adState.didMute = false;
   }
 
   function accelerateAdVideo(video, targetRate) {
@@ -1104,28 +1107,23 @@
     }
   }
 
-  function restoreAdMediaState(currentVideo) {
-    const videos = currentVideo && adState.video && currentVideo !== adState.video
-      ? [currentVideo, adState.video]
-      : [currentVideo || adState.video];
+  function restoreAdPlaybackRate(video) {
+    if (adState.savedPlaybackRate === null) return;
+    if (video) video.playbackRate = adState.savedPlaybackRate;
+    if (adState.video && adState.video !== video) adState.video.playbackRate = adState.savedPlaybackRate;
+    adState.savedPlaybackRate = null;
+  }
 
-    for (let i = 0; i < videos.length; i++) {
-      const v = videos[i];
-      if (!v) continue;
-      if (adState.didMute) v.muted = false;
-      if (adState.savedPlaybackRate !== null) v.playbackRate = adState.savedPlaybackRate;
-    }
+  function restoreAdMediaState(currentVideo) {
+    const target = currentVideo || adState.video;
+    unmuteAdVideo(target);
+    restoreAdPlaybackRate(target);
 
     adState.inAd = false;
-    adState.adStartedAt = 0;
-    adState.didMute = false;
-    adState.savedPlaybackRate = null;
+    adState.preAdMuted = false;
     adState.video = null;
-    adState.skipClickedAt = 0;
     adState.lastSkipClickAt = 0;
     adState.lastClickedBtn = null;
-    adState.lastSeekAt = 0;
-    adState.seekAttempts = 0;
     adState.lastObservedTime = 0;
     adState.lastObservedDuration = 0;
   }
@@ -1159,9 +1157,6 @@
         if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
           restoreAdMediaState(video);
         }
-        // Track normal video timeline so mid-roll ad transitions never seek the main video
-        if (isFinite(video.currentTime)) adState.lastNormalTime = video.currentTime;
-        if (isFinite(video.duration) && video.duration > 0) adState.lastNormalDuration = video.duration;
         return;
       }
 
@@ -1176,74 +1171,41 @@
         (dur > 0 && adState.lastObservedDuration > 0 && Math.abs(dur - adState.lastObservedDuration) > 0.5)
       );
 
+      if (!adState.inAd) {
+        adState.preAdMuted = Boolean(video.muted);
+      }
+
       if (!adState.inAd || isPodTransition) {
         adState.inAd = true;
-        adState.adStartedAt = now;
-        adState.skipClickedAt = 0;
         adState.lastSkipClickAt = 0;
         adState.lastClickedBtn = null;
-        adState.lastSeekAt = 0;
-        adState.seekAttempts = 0;
       }
       if (dur > 0) adState.lastObservedDuration = dur;
 
-      // 1. Auto-Skip Feature
+      // 1. Auto-Skip Feature: Click visible Skip Ad button without corrupting video.currentTime
       if (config.adSkip) {
         const skipBtn = findVisibleSkipButton(player);
         if (skipBtn) {
-          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 350) {
+          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 400) {
             triggerSkipButtonClick(skipBtn);
             adState.lastClickedBtn = skipBtn;
             adState.lastSkipClickAt = now;
-            if (!adState.skipClickedAt) {
-              adState.skipClickedAt = now;
-            }
-          }
-        }
-
-        // Fall back to fast-seeking if no skip button is visible yet OR if YouTube ignored the synthetic click
-        const skipClickFailed = Boolean(skipBtn && adState.skipClickedAt && (now - adState.skipClickedAt) >= 350);
-        if (!skipBtn || skipClickFailed) {
-          muteAdVideo(video);
-
-          // Guard against seeking the main video during the brief mid-roll MSE buffer swap
-          const stillOnMainTimeline = adState.lastNormalDuration > 0 &&
-            Math.abs(dur - adState.lastNormalDuration) < 0.2 &&
-            Math.abs(cur - adState.lastNormalTime) < 1.0 &&
-            (now - adState.adStartedAt) < 1500;
-
-          const isAdMediaReady = !stillOnMainTimeline && (
-            (video.readyState >= 2 && cur < 2.0) ||
-            (now - adState.adStartedAt >= 180)
-          );
-
-          if (video.readyState >= 1 && dur > 0 && isAdMediaReady && !video.seeking && (now - adState.lastSeekAt) >= 280 && cur < dur) {
-            video.currentTime = cur < dur - 0.15 ? Math.max(0, dur - 0.05) : dur;
-            if (video.paused && !video.ended) {
-              video.play().catch(() => {});
-            }
-            adState.lastSeekAt = now;
-            adState.seekAttempts++;
-          }
-
-          // Anti-seek / isTrusted fallback: accelerate ad at 16x while muted
-          if (adState.seekAttempts >= 2 || skipClickFailed) {
-            const boostRate = Math.max(parseFloat(config.adFastForwardRate) || 16, 16);
-            accelerateAdVideo(video, boostRate);
           }
         }
       }
 
-      // Record time after any seek so pod transitions vs rejected seeks are distinguished accurately
-      adState.lastObservedTime = isFinite(video.currentTime) ? video.currentTime : cur;
+      adState.lastObservedTime = cur;
 
-      // 2. Ad Fast-Forward Feature
-      if (config.adFastForward) {
+      // 2. Ad Fast-Forward & Conditional Auto-Mute (Mute ONLY when speed > 1x, never on 1x)
+      const ffRate = parseFloat(config.adFastForwardRate) || 4;
+      const shouldFastForward = Boolean(config.adFastForward && ffRate > 1);
+
+      if (shouldFastForward) {
         muteAdVideo(video);
-        const targetRate = parseFloat(config.adFastForwardRate) || 4;
-        if (adState.savedPlaybackRate === null || video.playbackRate < targetRate) {
-          accelerateAdVideo(video, targetRate);
-        }
+        accelerateAdVideo(video, ffRate);
+      } else {
+        unmuteAdVideo(video);
+        restoreAdPlaybackRate(video);
       }
     } catch (_) {}
   }
@@ -1264,11 +1226,7 @@
     observedAdPlayer = player;
     adPlayerObserver = new MutationObserver(() => {
       if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
-      if (
-        adState.inAd ||
-        player.classList.contains('ad-showing') ||
-        player.classList.contains('ad-interrupting')
-      ) {
+      if (adState.inAd || isVideoAdActive(player)) {
         queueAdCheck();
       }
     });

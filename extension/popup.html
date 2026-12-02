@@ -170,7 +170,7 @@
                 <span class="toggle-name">Auto-Skip Video Ads</span>
                 <span class="badge badge-accent">Auto</span>
               </div>
-              <p class="toggle-desc">Detects video ads, clicks 'Skip Ad' the instant it appears, and fast-seeks unskippable video ads to completion so your video plays without interruption.</p>
+              <p class="toggle-desc">Detects video ads and automatically clicks 'Skip Ad' as soon as it becomes clickable (without freezing playback transitions). Combine with Ad Fast-Forward (2x–16x) to speed through countdowns and unskippable ads.</p>
             </div>
             <label class="switch">
               <input type="checkbox" id="toggle-ad-skip">
@@ -184,10 +184,11 @@
               <div class="toggle-title-row">
                 <span class="toggle-name">Ad Fast-Forward</span>
               </div>
-              <p class="toggle-desc">Alternative to skipping: accelerates video ads to your chosen speed (2x, 4x, 8x, 16x) and mutes ad audio. Automatically restores normal 1x speed and volume when your video resumes.</p>
+              <p class="toggle-desc">Plays video ads at your chosen speed (1x, 2x, 4x, 8x, 16x). Automatically mutes ad audio on speeds above 1x (never mutes on 1x), and restores normal speed and volume when your video resumes.</p>
             </div>
             <div class="toggle-right-controls">
               <select id="select-ad-ff-rate" class="ad-ff-select" title="Fast-forward speed">
+                <option value="1">1x</option>
                 <option value="2">2x</option>
                 <option value="4" selected>4x</option>
                 <option value="8">8x</option>
