@@ -251,7 +251,7 @@ const DEFAULT_CONFIG = {
   onlySearch: false,
   blockWatchSuggestions: false,
   blockComments: false,
-  adFastForward: false,
+  adFastForward: true,
   adFastForwardRate: 4,
   activePresetId: null,      // null = Custom / Free Changes mode (not saved to any preset)
   autoSaveToPreset: true,    // auto-save changes to the active preset when one is selected
@@ -320,7 +320,7 @@ const DEFAULT_PRESETS = {
   'preset_casual': {
     id: 'preset_casual',
     name: 'Casual & Balanced',
-    description: 'Comfortable browsing: Fast-forwards & mutes video ads and blocks Shorts, while keeping recommendations, comments, and topics open.',
+    description: 'Comfortable browsing: Fast-forwards video ads and blocks Shorts, while keeping recommendations, comments, and topics open.',
     isBuiltIn: true,
     createdAt: 1700000000000,
     config: {

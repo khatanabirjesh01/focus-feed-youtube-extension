@@ -240,8 +240,13 @@
   });
 
   selectAdFfRate.addEventListener('change', () => {
-    config.adFastForwardRate = parseFloat(selectAdFfRate.value) || 4;
-    saveConfig(config, `Ad Fast-Forward speed set to ${config.adFastForwardRate}x`);
+    const rate = parseFloat(selectAdFfRate.value) || 4;
+    config.adFastForwardRate = rate;
+    if (rate > 1 && !config.adFastForward) {
+      config.adFastForward = true;
+      toggleAdFastForward.checked = true;
+    }
+    saveConfig(config, `Ad Fast-Forward speed set to ${rate}x`);
   });
 
   // =========================================================================

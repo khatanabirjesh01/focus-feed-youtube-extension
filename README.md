@@ -59,7 +59,7 @@ focus-feed-youtube-extension/
   - **Only Search Mode:** Clears the YouTube home recommendation feed.
   - **Block Watch Suggestions:** Hides watch-page recommendation feeds and end-screen overlays.
   - **Comments & Live Chat Blocker:** Hides comment sections and live chat frames.
-  - **Ad Fast-Forward & Auto-Mute:** Speeds up video ads (`2x–16x`) with automatic audio muting (and leaves audio unmuted at `1x`), restoring normal speed and volume when playback resumes.
+  - **Ad Fast-Forward:** Speeds up video ads (`1x–16x`) and automatically restores normal playback speed when your video resumes.
   - **Blocked Channels & Collaboration Detection:** Blocks channels across bylines, avatars, `@handle`s, joint collaborations, and title mentions.
   - **Always-Allow Channels:** Supreme override over categories, keywords, and Shorts Blocker.
   - **Custom Blocked Keywords:** Word-boundary safe (`\b`) filtering.

@@ -850,7 +850,7 @@
   }
 
   // =========================================================================
-  // 8. YouTube Video Ad Fast-Forward & Auto-Mute Engine
+  // 8. YouTube Video Ad Fast-Forward Engine
   // =========================================================================
   const AD_SELECTORS = {
     activeAdPlayer: [
@@ -866,7 +866,10 @@
       '.ytp-skip-ad',
       '.ytp-ad-duration-remaining',
       '.ytp-ad-simple-ad-badge',
+      '.ytp-ad-timed-pie-countdown-container',
+      '.ytp-ad-text',
       '.ytp-ad-player-overlay-instream-info',
+      '.ytp-ad-player-overlay-layout__ad-info-container',
       '.ytp-ad-player-overlay-skip-or-preview',
       '.ytp-ad-player-overlay-layout__skip-or-preview-container'
     ].join(', ')
@@ -874,8 +877,6 @@
 
   const adState = {
     inAd: false,
-    preAdMuted: false,
-    didMute: false,
     savedPlaybackRate: null,
     video: null
   };
@@ -883,6 +884,7 @@
   let observedAdPlayer = null;
   let adPlayerObserver = null;
   let adCheckQueued = false;
+  let isApplyingAdMedia = false;
 
   /**
    * Returns true only when an element and its ancestor chain are laid out and visible.
@@ -935,55 +937,49 @@
     return false;
   }
 
-  function muteAdVideo(video) {
-    if (!video) return;
-    if (!adState.preAdMuted && !video.muted) {
-      video.muted = true;
-      adState.didMute = true;
-    }
-  }
-
-  function unmuteAdVideo(video) {
-    if (!adState.didMute) return;
-    if (video) video.muted = adState.preAdMuted;
-    if (adState.video && adState.video !== video) adState.video.muted = adState.preAdMuted;
-    adState.didMute = false;
-  }
-
   function accelerateAdVideo(video, targetRate) {
     if (!video || !isFinite(targetRate) || targetRate <= 1) return;
     if (adState.savedPlaybackRate === null) {
       adState.savedPlaybackRate = isFinite(video.playbackRate) && video.playbackRate > 0 ? video.playbackRate : 1.0;
     }
     if (video.playbackRate !== targetRate) {
-      video.playbackRate = targetRate;
+      isApplyingAdMedia = true;
+      try {
+        video.playbackRate = targetRate;
+      } finally {
+        isApplyingAdMedia = false;
+      }
     }
   }
 
   function restoreAdPlaybackRate(video) {
     if (adState.savedPlaybackRate === null) return;
-    if (video) video.playbackRate = adState.savedPlaybackRate;
-    if (adState.video && adState.video !== video) adState.video.playbackRate = adState.savedPlaybackRate;
-    adState.savedPlaybackRate = null;
+    isApplyingAdMedia = true;
+    try {
+      if (video) video.playbackRate = adState.savedPlaybackRate;
+      if (adState.video && adState.video !== video) adState.video.playbackRate = adState.savedPlaybackRate;
+      adState.savedPlaybackRate = null;
+    } finally {
+      isApplyingAdMedia = false;
+    }
   }
 
   function restoreAdMediaState(currentVideo) {
     const target = currentVideo || adState.video;
-    unmuteAdVideo(target);
     restoreAdPlaybackRate(target);
 
     adState.inAd = false;
-    adState.preAdMuted = false;
     adState.video = null;
   }
 
   function processAdPlayback() {
+    if (isApplyingAdMedia) return;
     adCheckQueued = false;
     try {
       const { player, video } = getActivePlayerAndVideo();
 
       if (!config.enabled || !config.adFastForward) {
-        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+        if (adState.inAd || adState.savedPlaybackRate !== null) {
           restoreAdMediaState(video);
         }
         return;
@@ -998,25 +994,19 @@
 
       const adShowing = isVideoAdActive(player);
       if (!adShowing) {
-        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+        if (adState.inAd || adState.savedPlaybackRate !== null) {
           restoreAdMediaState(video);
         }
         return;
       }
 
       adState.video = video;
-      if (!adState.inAd) {
-        adState.preAdMuted = Boolean(video.muted);
-        adState.inAd = true;
-      }
+      adState.inAd = true;
 
-      // Ad Fast-Forward & Conditional Auto-Mute (Mute ONLY when speed > 1x, never on 1x)
       const ffRate = parseFloat(config.adFastForwardRate) || 4;
       if (ffRate > 1) {
-        muteAdVideo(video);
         accelerateAdVideo(video, ffRate);
       } else {
-        unmuteAdVideo(video);
         restoreAdPlaybackRate(video);
       }
     } catch (_) {}
@@ -1129,23 +1119,30 @@
         onDomReady();
       }
 
-      // React immediately to video metadata/end transitions during ad playback
+      // React immediately to video metadata, playback, or rate resets during ad playback
       const onAdVideoEvent = (e) => {
-        if (!config.enabled || !config.adFastForward) return;
+        if (isApplyingAdMedia || !config.enabled || !config.adFastForward) return;
         if (e.target && e.target.tagName === 'VIDEO') {
           ensureAdPlayerObserver();
-          queueAdCheck();
+          if (e.type === 'ratechange' || e.type === 'play' || e.type === 'playing') {
+            processAdPlayback();
+          } else {
+            queueAdCheck();
+          }
         }
       };
       document.addEventListener('loadedmetadata', onAdVideoEvent, true);
       document.addEventListener('durationchange', onAdVideoEvent, true);
+      document.addEventListener('play', onAdVideoEvent, true);
+      document.addEventListener('playing', onAdVideoEvent, true);
+      document.addEventListener('ratechange', onAdVideoEvent, true);
       document.addEventListener('ended', onAdVideoEvent, true);
 
-      // Start continuous background ad detection and fast-forward/mute processing
+      // Start continuous background ad detection and fast-forward processing
       setInterval(() => {
         ensureAdPlayerObserver();
         processAdPlayback();
-      }, 200);
+      }, 150);
     });
 
     // 2. Attach SPA Navigation Listeners (YouTube Custom Events)
