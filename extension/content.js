@@ -850,7 +850,7 @@
   }
 
   // =========================================================================
-  // 8. YouTube Video Ad Skip & Fast-Forward Engine
+  // 8. YouTube Video Ad Fast-Forward & Auto-Mute Engine
   // =========================================================================
   const AD_SELECTORS = {
     activeAdPlayer: [
@@ -869,29 +869,6 @@
       '.ytp-ad-player-overlay-instream-info',
       '.ytp-ad-player-overlay-skip-or-preview',
       '.ytp-ad-player-overlay-layout__skip-or-preview-container'
-    ].join(', '),
-    skipButtons: [
-      '.ytp-skip-ad-button',
-      '.ytp-ad-skip-button',
-      '.ytp-ad-skip-button-modern',
-      'button[id^="skip-button"]',
-      '[id^="skip-button"] button',
-      '[id^="skip-button"]',
-      '.ytp-skip-ad button',
-      '.ytp-ad-skip-button-container button',
-      '.ytp-ad-skip-button-slot button',
-      '.ytp-ad-player-overlay-layout__skip-or-preview-container button',
-      '.ytp-ad-survey-interstitial-action-button',
-      'button[class*="skip-ad"]',
-      'button[class*="ad-skip"]',
-      '[role="button"][class*="skip-ad"]',
-      '[role="button"][class*="ad-skip"]'
-    ].join(', '),
-    previewContainers: '.ytp-ad-preview-container, .ytp-preview-ad, .ytp-ad-preview-text',
-    overlayContainers: '.video-ads, .ytp-ad-module, .ytp-ad-player-overlay, .ytp-ad-player-overlay-layout',
-    overlayCloseButtons: [
-      '.ytp-ad-overlay-close-button',
-      '.ytp-ad-overlay-close-container button'
     ].join(', ')
   };
 
@@ -900,11 +877,7 @@
     preAdMuted: false,
     didMute: false,
     savedPlaybackRate: null,
-    video: null,
-    lastSkipClickAt: 0,
-    lastClickedBtn: null,
-    lastObservedTime: 0,
-    lastObservedDuration: 0
+    video: null
   };
 
   let observedAdPlayer = null;
@@ -962,126 +935,6 @@
     return false;
   }
 
-  /**
-   * Validates that a skip button candidate is visible, enabled, and not a countdown placeholder.
-   */
-  function isClickableSkipButton(el) {
-    if (!el || !isElementVisible(el)) return false;
-    if (el.disabled || el.getAttribute('aria-disabled') === 'true') return false;
-    if (el.closest(AD_SELECTORS.previewContainers)) return false;
-
-    const style = window.getComputedStyle(el);
-    if (style.pointerEvents === 'none') return false;
-
-    const text = (el.textContent || '').replace(/\s+/g, ' ').trim();
-    const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-    const label = text || aria;
-
-    // Ignore pure numeric countdowns or "Skip in 5" placeholders in either text or aria-label
-    if (
-      /^\d+$/.test(label) ||
-      /\bskip\b.*\bin\s+\d+/i.test(text) ||
-      /\bskip\b.*\bin\s+\d+/i.test(aria)
-    ) {
-      return false;
-    }
-
-    return true;
-  }
-
-  /**
-   * Finds the visible, interactive Skip Ad button inside the active player.
-   */
-  function findVisibleSkipButton(player) {
-    const scope = player || document;
-    const candidates = scope.querySelectorAll(AD_SELECTORS.skipButtons);
-
-    for (let i = 0; i < candidates.length; i++) {
-      let btn = candidates[i];
-      if (!btn.matches('button, [role="button"]')) {
-        const inner = btn.querySelector('button, [role="button"]');
-        if (inner) btn = inner;
-      }
-      if (isClickableSkipButton(btn)) {
-        return btn;
-      }
-    }
-
-    // Fallback: match visible buttons inside ad overlay containers by label text
-    const overlayButtons = scope.querySelectorAll(
-      '.video-ads button, .ytp-ad-module button, .ytp-ad-player-overlay button, .ytp-ad-player-overlay-layout button, .video-ads [role="button"], .ytp-ad-module [role="button"]'
-    );
-    for (let i = 0; i < overlayButtons.length; i++) {
-      const btn = overlayButtons[i];
-      if (!isClickableSkipButton(btn)) continue;
-      const text = (btn.textContent || '').replace(/\s+/g, ' ').trim();
-      const aria = (btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
-      if (/^skip\b/i.test(text) || /^skip\b/i.test(aria)) {
-        return btn;
-      }
-    }
-
-    return null;
-  }
-
-  /**
-   * Dispatches pointer/mouse sequence followed by a single native click.
-   */
-  function triggerSkipButtonClick(btn) {
-    if (!btn) return false;
-    try {
-      const rect = btn.getBoundingClientRect();
-      const clientX = rect.left + rect.width / 2;
-      const clientY = rect.top + rect.height / 2;
-      const baseOpts = {
-        bubbles: true,
-        cancelable: true,
-        view: window,
-        clientX,
-        clientY,
-        screenX: clientX,
-        screenY: clientY,
-        button: 0,
-        buttons: 1
-      };
-
-      if (typeof PointerEvent === 'function') {
-        btn.dispatchEvent(new PointerEvent('pointerover', baseOpts));
-        btn.dispatchEvent(new PointerEvent('pointerenter', Object.assign({}, baseOpts, { bubbles: false })));
-        btn.dispatchEvent(new PointerEvent('pointerdown', baseOpts));
-      }
-      btn.dispatchEvent(new MouseEvent('mouseover', baseOpts));
-      btn.dispatchEvent(new MouseEvent('mousedown', baseOpts));
-      if (typeof PointerEvent === 'function') {
-        btn.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, baseOpts, { buttons: 0 })));
-      }
-      btn.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseOpts, { buttons: 0 })));
-      btn.click();
-      return true;
-    } catch (_) {
-      try {
-        btn.click();
-        return true;
-      } catch (__) {
-        return false;
-      }
-    }
-  }
-
-  /**
-   * Closes static banner overlay ads on top of regular videos.
-   */
-  function dismissStaticOverlayAds(player) {
-    if (!player) return;
-    const closeButtons = player.querySelectorAll(AD_SELECTORS.overlayCloseButtons);
-    for (let i = 0; i < closeButtons.length; i++) {
-      const btn = closeButtons[i];
-      if (isElementVisible(btn)) {
-        triggerSkipButtonClick(btn);
-      }
-    }
-  }
-
   function muteAdVideo(video) {
     if (!video) return;
     if (!adState.preAdMuted && !video.muted) {
@@ -1122,10 +975,6 @@
     adState.inAd = false;
     adState.preAdMuted = false;
     adState.video = null;
-    adState.lastSkipClickAt = 0;
-    adState.lastClickedBtn = null;
-    adState.lastObservedTime = 0;
-    adState.lastObservedDuration = 0;
   }
 
   function processAdPlayback() {
@@ -1133,7 +982,7 @@
     try {
       const { player, video } = getActivePlayerAndVideo();
 
-      if (!config.enabled || (!config.adSkip && !config.adFastForward)) {
+      if (!config.enabled || !config.adFastForward) {
         if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
           restoreAdMediaState(video);
         }
@@ -1147,11 +996,6 @@
         return;
       }
 
-      // Close non-video overlay banner ads without disturbing playback
-      if (config.adSkip) {
-        dismissStaticOverlayAds(player);
-      }
-
       const adShowing = isVideoAdActive(player);
       if (!adShowing) {
         if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
@@ -1161,46 +1005,14 @@
       }
 
       adState.video = video;
-      const now = Date.now();
-      const dur = isFinite(video.duration) ? video.duration : 0;
-      const cur = isFinite(video.currentTime) ? video.currentTime : 0;
-
-      // Detect pod transitions (e.g., Ad 1 of 2 -> Ad 2 of 2 without ad-showing dropping)
-      const isPodTransition = adState.inAd && (
-        (adState.lastObservedTime > 2.0 && cur < 1.0) ||
-        (dur > 0 && adState.lastObservedDuration > 0 && Math.abs(dur - adState.lastObservedDuration) > 0.5)
-      );
-
       if (!adState.inAd) {
         adState.preAdMuted = Boolean(video.muted);
-      }
-
-      if (!adState.inAd || isPodTransition) {
         adState.inAd = true;
-        adState.lastSkipClickAt = 0;
-        adState.lastClickedBtn = null;
-      }
-      if (dur > 0) adState.lastObservedDuration = dur;
-
-      // 1. Auto-Skip Feature: Click visible Skip Ad button without corrupting video.currentTime
-      if (config.adSkip) {
-        const skipBtn = findVisibleSkipButton(player);
-        if (skipBtn) {
-          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 400) {
-            triggerSkipButtonClick(skipBtn);
-            adState.lastClickedBtn = skipBtn;
-            adState.lastSkipClickAt = now;
-          }
-        }
       }
 
-      adState.lastObservedTime = cur;
-
-      // 2. Ad Fast-Forward & Conditional Auto-Mute (Mute ONLY when speed > 1x, never on 1x)
+      // Ad Fast-Forward & Conditional Auto-Mute (Mute ONLY when speed > 1x, never on 1x)
       const ffRate = parseFloat(config.adFastForwardRate) || 4;
-      const shouldFastForward = Boolean(config.adFastForward && ffRate > 1);
-
-      if (shouldFastForward) {
+      if (ffRate > 1) {
         muteAdVideo(video);
         accelerateAdVideo(video, ffRate);
       } else {
@@ -1225,7 +1037,7 @@
     }
     observedAdPlayer = player;
     adPlayerObserver = new MutationObserver(() => {
-      if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
+      if (!config.enabled || !config.adFastForward) return;
       if (adState.inAd || isVideoAdActive(player)) {
         queueAdCheck();
       }
@@ -1247,7 +1059,6 @@
    */
   function applyStoredConfig(stored) {
     config = Object.assign({}, DEFAULT_CONFIG, stored);
-    if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
     if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
     if (config.fields && typeof config.fields === 'object') {
       for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
@@ -1320,7 +1131,7 @@
 
       // React immediately to video metadata/end transitions during ad playback
       const onAdVideoEvent = (e) => {
-        if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
+        if (!config.enabled || !config.adFastForward) return;
         if (e.target && e.target.tagName === 'VIDEO') {
           ensureAdPlayerObserver();
           queueAdCheck();
@@ -1330,7 +1141,7 @@
       document.addEventListener('durationchange', onAdVideoEvent, true);
       document.addEventListener('ended', onAdVideoEvent, true);
 
-      // Start continuous background ad detection and skip/fast-forward processing
+      // Start continuous background ad detection and fast-forward/mute processing
       setInterval(() => {
         ensureAdPlayerObserver();
         processAdPlayback();

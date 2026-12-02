@@ -23,7 +23,6 @@
   const toggleOnlySearch = document.getElementById('toggle-only-search');
   const toggleWatchSuggestions = document.getElementById('toggle-watch-suggestions');
   const toggleComments = document.getElementById('toggle-comments');
-  const toggleAdSkip = document.getElementById('toggle-ad-skip');
   const toggleAdFastForward = document.getElementById('toggle-ad-fast-forward');
   const selectAdFfRate = document.getElementById('select-ad-ff-rate');
 
@@ -233,11 +232,6 @@
   toggleComments.addEventListener('change', () => {
     config.blockComments = toggleComments.checked;
     saveConfig(config, config.blockComments ? 'Comments Blocker enabled' : 'Comments Blocker disabled');
-  });
-
-  toggleAdSkip.addEventListener('change', () => {
-    config.adSkip = toggleAdSkip.checked;
-    saveConfig(config, config.adSkip ? 'Auto-Skip Ads enabled' : 'Auto-Skip Ads disabled');
   });
 
   toggleAdFastForward.addEventListener('change', () => {
@@ -1006,7 +1000,6 @@
           onlySearch: typeof imported.onlySearch === 'boolean' ? imported.onlySearch : DEFAULT_CONFIG.onlySearch,
           blockWatchSuggestions: typeof imported.blockWatchSuggestions === 'boolean' ? imported.blockWatchSuggestions : DEFAULT_CONFIG.blockWatchSuggestions,
           blockComments: typeof imported.blockComments === 'boolean' ? imported.blockComments : DEFAULT_CONFIG.blockComments,
-          adSkip: typeof imported.adSkip === 'boolean' ? imported.adSkip : DEFAULT_CONFIG.adSkip,
           adFastForward: typeof imported.adFastForward === 'boolean' ? imported.adFastForward : DEFAULT_CONFIG.adFastForward,
           adFastForwardRate: typeof imported.adFastForwardRate === 'number' ? imported.adFastForwardRate : DEFAULT_CONFIG.adFastForwardRate,
           alwaysAllowChannels: Array.isArray(imported.alwaysAllowChannels) ? imported.alwaysAllowChannels : [],
@@ -1419,7 +1412,6 @@
     toggleOnlySearch.checked = Boolean(config.onlySearch);
     toggleWatchSuggestions.checked = Boolean(config.blockWatchSuggestions);
     toggleComments.checked = Boolean(config.blockComments);
-    toggleAdSkip.checked = Boolean(config.adSkip);
     toggleAdFastForward.checked = Boolean(config.adFastForward);
     selectAdFfRate.value = String(config.adFastForwardRate || 4);
 
@@ -1431,7 +1423,6 @@
   function initPopup() {
     chrome.storage.local.get(null, (stored) => {
       config = Object.assign({}, DEFAULT_CONFIG, stored || {});
-      if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
       if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
       // Ensure fields exist and include any newly added default categories
       if (!config.fields || typeof config.fields !== 'object') {
