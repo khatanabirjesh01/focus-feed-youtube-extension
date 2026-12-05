@@ -845,6 +845,7 @@
     // Force recheck on new page navigation
     scheduleCardFilter(true);
     // Re-attach ad observer if player was mounted/swapped during SPA navigation
+    ensureAdDebugCapture();
     ensureAdPlayerObserver();
     processAdPlayback();
   }
@@ -1582,6 +1583,219 @@
   }
 
   // =========================================================================
+  // 8b. Passive Ad Debug Capture (Snapshots + Click Logs to chrome.storage)
+  // =========================================================================
+  const AD_DEBUG_STORAGE_KEY = 'ffAdDebugLog';
+  const adDebugState = {
+    active: false,
+    startPerf: 0,
+    postAdTailUntil: 0,
+    session: null,
+    sessionsCache: [],
+    lastHtml: '',
+    lastText: '',
+    lastSnapAt: 0,
+    flushTimer: null,
+    observedPlayer: null,
+    observer: null,
+    listenersAttached: false
+  };
+
+  function summarizeDebugElement(el) {
+    if (!el || !el.tagName) return String(el);
+    const cls = typeof el.className === 'string' && el.className.trim()
+      ? '.' + el.className.trim().split(/\s+/).slice(0, 5).join('.')
+      : '';
+    return el.tagName.toLowerCase() + (el.id ? '#' + el.id : '') + cls;
+  }
+
+  function persistAdDebugSessions() {
+    if (!adDebugState.session) return;
+    const current = adDebugState.session;
+    const merged = [current].concat(
+      adDebugState.sessionsCache.filter(s => s && s.id !== current.id)
+    ).slice(0, 2);
+    adDebugState.sessionsCache = merged;
+    try {
+      chrome.storage.local.set({
+        [AD_DEBUG_STORAGE_KEY]: {
+          updatedAt: new Date().toISOString(),
+          sessions: merged
+        }
+      });
+    } catch (_) {}
+  }
+
+  function scheduleAdDebugFlush(immediate = false) {
+    if (adDebugState.flushTimer) {
+      clearTimeout(adDebugState.flushTimer);
+      adDebugState.flushTimer = null;
+    }
+    if (immediate) {
+      persistAdDebugSessions();
+      return;
+    }
+    adDebugState.flushTimer = setTimeout(() => {
+      adDebugState.flushTimer = null;
+      persistAdDebugSessions();
+    }, 150);
+  }
+
+  function captureAdDebugSnapshot(player, reason) {
+    if (!player || !adDebugState.session) return;
+    const adsEl = player.querySelector('.video-ads');
+    const html = adsEl ? adsEl.outerHTML : '[missing .video-ads]';
+    const text = adsEl ? (adsEl.innerText || adsEl.textContent || '').replace(/\s+/g, ' ').trim() : '';
+    const now = Date.now();
+
+    if (html === adDebugState.lastHtml && reason !== 'start' && reason !== 'end') {
+      return;
+    }
+    // Avoid flooding snapshot list from 60fps SVG dashoffset animations when visible text hasn't changed
+    if (reason === 'mutation' && text === adDebugState.lastText && (now - adDebugState.lastSnapAt) < 350) {
+      return;
+    }
+
+    adDebugState.lastHtml = html;
+    adDebugState.lastText = text;
+    adDebugState.lastSnapAt = now;
+
+    const video = player.querySelector('video.html5-main-video') || player.querySelector('video');
+    const snap = {
+      reason,
+      tMs: Math.round(performance.now() - adDebugState.startPerf),
+      playerClass: player.className,
+      video: video ? {
+        duration: isFinite(video.duration) ? Number(video.duration.toFixed(2)) : null,
+        currentTime: isFinite(video.currentTime) ? Number(video.currentTime.toFixed(2)) : null,
+        readyState: video.readyState,
+        paused: Boolean(video.paused)
+      } : null,
+      text,
+      outerHTML: html
+    };
+
+    const snaps = adDebugState.session.snapshots;
+    if (snaps.length >= 12) {
+      // Preserve initial greyed-out snapshot [0] and evict oldest middle entry
+      snaps.splice(1, 1);
+    }
+    snaps.push(snap);
+    scheduleAdDebugFlush(reason === 'start' || reason === 'end');
+  }
+
+  function handleAdDebugState(player, reason = 'mutation') {
+    if (!config.adDebugMode || !player) return;
+    const isAdShowing = player.classList.contains('ad-showing');
+
+    if (isAdShowing && !adDebugState.active) {
+      adDebugState.active = true;
+      adDebugState.startPerf = performance.now();
+      adDebugState.postAdTailUntil = 0;
+      adDebugState.lastHtml = '';
+      adDebugState.lastText = '';
+      adDebugState.lastSnapAt = 0;
+      adDebugState.session = {
+        id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        startedAtIso: new Date().toISOString(),
+        endedAtIso: null,
+        url: window.location.href,
+        snapshots: [],
+        events: []
+      };
+
+      try {
+        chrome.storage.local.get({ [AD_DEBUG_STORAGE_KEY]: null }, (res) => {
+          const prev = res && res[AD_DEBUG_STORAGE_KEY];
+          if (prev && Array.isArray(prev.sessions)) {
+            adDebugState.sessionsCache = prev.sessions;
+          }
+          if (adDebugState.session) {
+            captureAdDebugSnapshot(player, 'start');
+          }
+        });
+      } catch (_) {
+        captureAdDebugSnapshot(player, 'start');
+      }
+      return;
+    }
+
+    if (isAdShowing && adDebugState.active) {
+      captureAdDebugSnapshot(player, reason);
+      return;
+    }
+
+    if (!isAdShowing && adDebugState.active) {
+      adDebugState.active = false;
+      adDebugState.postAdTailUntil = Date.now() + 1500;
+      if (adDebugState.session) {
+        adDebugState.session.endedAtIso = new Date().toISOString();
+        captureAdDebugSnapshot(player, 'end');
+      }
+    }
+  }
+
+  function attachAdDebugClickListeners() {
+    if (adDebugState.listenersAttached) return;
+    adDebugState.listenersAttached = true;
+    const types = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'];
+    for (let i = 0; i < types.length; i++) {
+      document.addEventListener(types[i], (e) => {
+        if (!config.adDebugMode || !adDebugState.session) return;
+        if (!adDebugState.active && Date.now() > adDebugState.postAdTailUntil) return;
+
+        const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+        const inPlayer = Boolean(
+          (e.target && e.target.closest && e.target.closest('#movie_player, .html5-video-player')) ||
+          path.some(n => n && n.matches && n.matches('#movie_player, .html5-video-player'))
+        );
+        if (!inPlayer) return;
+
+        if (adDebugState.session.events.length < 60) {
+          adDebugState.session.events.push({
+            tMs: Math.round(performance.now() - adDebugState.startPerf),
+            type: e.type,
+            isTrusted: Boolean(e.isTrusted),
+            composedPath0: summarizeDebugElement(path.length ? path[0] : e.target),
+            target: summarizeDebugElement(e.target),
+            clientX: Math.round(e.clientX || 0),
+            clientY: Math.round(e.clientY || 0),
+            buttons: typeof e.buttons === 'number' ? e.buttons : null
+          });
+          scheduleAdDebugFlush(e.type === 'click');
+        }
+      }, true);
+    }
+  }
+
+  function ensureAdDebugCapture() {
+    if (!config.adDebugMode) return;
+    attachAdDebugClickListeners();
+
+    const player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+    if (!player) return;
+
+    if (player !== adDebugState.observedPlayer) {
+      if (adDebugState.observer) {
+        adDebugState.observer.disconnect();
+      }
+      adDebugState.observedPlayer = player;
+      adDebugState.observer = new MutationObserver(() => {
+        handleAdDebugState(player, 'mutation');
+      });
+      adDebugState.observer.observe(player, {
+        attributes: true,
+        attributeFilter: ['class', 'style', 'disabled', 'aria-disabled', 'aria-hidden', 'hidden', 'inert'],
+        childList: true,
+        characterData: true,
+        subtree: true
+      });
+    }
+
+    handleAdDebugState(player, 'poll');
+  }
+
+  // =========================================================================
   // 9. Storage & Runtime Messaging Listeners
   // =========================================================================
 
@@ -1592,6 +1806,7 @@
     config = Object.assign({}, DEFAULT_CONFIG, stored);
     if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
     if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
+    if (typeof config.adDebugMode !== 'boolean') config.adDebugMode = DEFAULT_CONFIG.adDebugMode;
     if (config.fields && typeof config.fields === 'object') {
       for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
         if (!config.fields[id]) config.fields[id] = defaultField;
@@ -1602,6 +1817,10 @@
   // Listen to storage changes to re-evaluate immediately without reloading
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== 'local') return;
+    const changedKeys = Object.keys(changes || {});
+    if (changedKeys.length > 0 && changedKeys.every(k => k === AD_DEBUG_STORAGE_KEY)) {
+      return;
+    }
 
     chrome.storage.local.get(DEFAULT_CONFIG, (stored) => {
       applyStoredConfig(stored);
@@ -1611,6 +1830,7 @@
       filterAllCards(true);
       // Re-evaluate active ad playback immediately (including restoring rate if disabled)
       processAdPlayback();
+      ensureAdDebugCapture();
     });
   });
 
@@ -1651,6 +1871,7 @@
       // Filter cards and attach player ad observer when DOM content is ready
       const onDomReady = () => {
         filterAllCards(true);
+        ensureAdDebugCapture();
         ensureAdPlayerObserver();
         processAdPlayback();
       };
@@ -1684,6 +1905,7 @@
 
       // Start continuous background ad detection, auto-skip, and fast-forward processing
       setInterval(() => {
+        ensureAdDebugCapture();
         ensureAdPlayerObserver();
         processAdPlayback();
       }, 150);

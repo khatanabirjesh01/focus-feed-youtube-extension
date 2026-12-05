@@ -26,6 +26,12 @@
   const toggleAdSkip = document.getElementById('toggle-ad-skip');
   const toggleAdFastForward = document.getElementById('toggle-ad-fast-forward');
   const selectAdFfRate = document.getElementById('select-ad-ff-rate');
+  const toggleAdDebug = document.getElementById('toggle-ad-debug');
+  const adDebugSummary = document.getElementById('ad-debug-summary');
+  const adDebugOutput = document.getElementById('ad-debug-output');
+  const copyAdDebugBtn = document.getElementById('copy-ad-debug-btn');
+  const refreshAdDebugBtn = document.getElementById('refresh-ad-debug-btn');
+  const clearAdDebugBtn = document.getElementById('clear-ad-debug-btn');
 
   // DOM Elements - Stats
   const statHiddenCount = document.getElementById('stat-hidden-count');
@@ -253,6 +259,73 @@
       toggleAdFastForward.checked = true;
     }
     saveConfig(config, `Ad Fast-Forward speed set to ${rate}x`);
+  });
+
+  function renderAdDebugLog(debugLog) {
+    if (!adDebugOutput || !adDebugSummary) return;
+    const sessions = (debugLog && Array.isArray(debugLog.sessions)) ? debugLog.sessions : [];
+    const totalSnaps = sessions.reduce((acc, s) => acc + ((s.snapshots && s.snapshots.length) || 0), 0);
+    const totalEvents = sessions.reduce((acc, s) => acc + ((s.events && s.events.length) || 0), 0);
+    adDebugSummary.textContent = `${sessions.length} ad(s) · ${totalSnaps} html · ${totalEvents} evt`;
+
+    if (!sessions.length) {
+      adDebugOutput.value = '';
+      return;
+    }
+    adDebugOutput.value = JSON.stringify(debugLog, null, 2);
+  }
+
+  function loadAdDebugLog() {
+    chrome.storage.local.get({ ffAdDebugLog: null }, (res) => {
+      renderAdDebugLog(res ? res.ffAdDebugLog : null);
+    });
+  }
+
+  if (toggleAdDebug) {
+    toggleAdDebug.addEventListener('change', () => {
+      config.adDebugMode = toggleAdDebug.checked;
+      saveConfig(config, config.adDebugMode ? 'Ad Skip Debug Mode enabled' : 'Ad Skip Debug Mode disabled');
+    });
+  }
+
+  if (copyAdDebugBtn) {
+    copyAdDebugBtn.addEventListener('click', async () => {
+      const text = adDebugOutput ? adDebugOutput.value.trim() : '';
+      if (!text) {
+        showToast('No ad debug data captured yet');
+        return;
+      }
+      try {
+        await navigator.clipboard.writeText(text);
+        showToast('Copied ad debug log to clipboard!');
+      } catch (_) {
+        adDebugOutput.select();
+        document.execCommand('copy');
+        showToast('Copied ad debug log!');
+      }
+    });
+  }
+
+  if (refreshAdDebugBtn) {
+    refreshAdDebugBtn.addEventListener('click', () => {
+      loadAdDebugLog();
+      showToast('Refreshed ad debug log');
+    });
+  }
+
+  if (clearAdDebugBtn) {
+    clearAdDebugBtn.addEventListener('click', () => {
+      chrome.storage.local.remove('ffAdDebugLog', () => {
+        renderAdDebugLog(null);
+        showToast('Cleared ad debug log');
+      });
+    });
+  }
+
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName === 'local' && changes.ffAdDebugLog) {
+      renderAdDebugLog(changes.ffAdDebugLog.newValue || null);
+    }
   });
 
   // =========================================================================
@@ -1427,17 +1500,21 @@
     toggleAdSkip.checked = Boolean(config.adSkip);
     toggleAdFastForward.checked = Boolean(config.adFastForward);
     selectAdFfRate.value = String(config.adFastForwardRate || 4);
+    if (toggleAdDebug) toggleAdDebug.checked = Boolean(config.adDebugMode !== false);
 
     renderFieldsList();
     renderAllLists();
     fetchTabStats();
+    loadAdDebugLog();
   }
 
   function initPopup() {
     chrome.storage.local.get(null, (stored) => {
       config = Object.assign({}, DEFAULT_CONFIG, stored || {});
+      delete config.ffAdDebugLog;
       if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
       if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
+      if (typeof config.adDebugMode !== 'boolean') config.adDebugMode = DEFAULT_CONFIG.adDebugMode;
       // Ensure fields exist and include any newly added default categories
       if (!config.fields || typeof config.fields !== 'object') {
         config.fields = JSON.parse(JSON.stringify(DEFAULT_FIELDS));

@@ -201,6 +201,27 @@
             </div>
           </div>
         </div>
+
+        <!-- Ad Skip Debug Capture Card -->
+        <div class="debug-card" id="ad-debug-card">
+          <div class="debug-header">
+            <div class="debug-title-group">
+              <span class="toggle-name">Ad Skip Debug Mode</span>
+              <span class="count-pill" id="ad-debug-summary">0 ads</span>
+            </div>
+            <label class="switch" title="Save .video-ads outerHTML snapshots and click logs when #movie_player gets .ad-showing">
+              <input type="checkbox" id="toggle-ad-debug">
+              <span class="slider round"></span>
+            </label>
+          </div>
+          <p class="toggle-desc">Saves <code>.video-ads</code> outerHTML snapshots and capture-phase click logs whenever <code>#movie_player</code> gets <code>ad-showing</code>.</p>
+          <textarea id="ad-debug-output" class="debug-textarea" readonly placeholder="No ad data captured yet. Watch YouTube until an ad appears, wait ~1-2s after Skip unlocks, click Skip manually if needed, then open popup and click Copy."></textarea>
+          <div class="debug-actions">
+            <button id="copy-ad-debug-btn" class="btn btn-sm btn-primary">📋 Copy</button>
+            <button id="refresh-ad-debug-btn" class="btn btn-sm btn-secondary">🔄 Refresh</button>
+            <button id="clear-ad-debug-btn" class="btn btn-sm btn-secondary">🗑️ Clear</button>
+          </div>
+        </div>
       </section>
 
       <!-- ============================================================== -->

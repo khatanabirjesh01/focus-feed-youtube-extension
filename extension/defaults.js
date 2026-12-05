@@ -254,6 +254,7 @@ const DEFAULT_CONFIG = {
   adSkip: true,
   adFastForward: true,
   adFastForwardRate: 4,
+  adDebugMode: true,
   activePresetId: null,      // null = Custom / Free Changes mode (not saved to any preset)
   autoSaveToPreset: true,    // auto-save changes to the active preset when one is selected
   alwaysAllowChannels: [],
