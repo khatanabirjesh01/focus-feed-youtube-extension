@@ -927,6 +927,7 @@
 
   const adState = {
     inAd: false,
+    sawAdShowingClass: false,
     adStartedAt: 0,
     preAdMuted: null,
     didMute: false,
@@ -1116,6 +1117,12 @@
       return true;
     }
 
+    // If this ad session entered via .ad-showing/.ad-interrupting and YouTube just removed it,
+    // treat the ad as ended immediately so fading overlays never delay unmuting or rate restore.
+    if (adState.inAd && adState.sawAdShowingClass) {
+      return false;
+    }
+
     const controls = player.querySelectorAll(AD_SELECTORS.adOverlayControls);
     for (let i = 0; i < controls.length; i++) {
       const ctrl = controls[i];
@@ -1267,22 +1274,57 @@
     }
   }
 
+  function sendPlayerAudioRequest(player, action) {
+    if (!player) return { handled: false, muted: null };
+    try {
+      player.setAttribute('data-ff-audio-target', '1');
+      player.removeAttribute('data-ff-audio-handled');
+      player.removeAttribute('data-ff-player-muted');
+      document.dispatchEvent(new CustomEvent('ff-ad-audio-request', { detail: { action } }));
+      const handled = player.getAttribute('data-ff-audio-handled') === '1';
+      const mutedAttr = player.getAttribute('data-ff-player-muted');
+      player.removeAttribute('data-ff-audio-target');
+      player.removeAttribute('data-ff-audio-handled');
+      player.removeAttribute('data-ff-player-muted');
+      return {
+        handled,
+        muted: mutedAttr === 'true' ? true : (mutedAttr === 'false' ? false : null)
+      };
+    } catch (_) {
+      try {
+        player.removeAttribute('data-ff-audio-target');
+        player.removeAttribute('data-ff-audio-handled');
+        player.removeAttribute('data-ff-player-muted');
+      } catch (__) {}
+      return { handled: false, muted: null };
+    }
+  }
+
   function muteAdVideo(video, player) {
     if (!video) return;
     if (adState.preAdMuted === null) {
-      adState.preAdMuted = Boolean(video.muted);
+      const stateQuery = sendPlayerAudioRequest(player, 'query');
+      adState.preAdMuted = stateQuery.muted !== null ? stateQuery.muted : Boolean(video.muted);
     }
+
     const targets = player ? Array.from(player.querySelectorAll('video')) : [video];
     if (!targets.includes(video)) targets.push(video);
 
     isApplyingAdMedia = true;
     try {
+      const stateQuery = sendPlayerAudioRequest(player, 'query');
+      if (stateQuery.muted === false || !video.muted) {
+        sendPlayerAudioRequest(player, 'mute');
+      }
       for (let i = 0; i < targets.length; i++) {
         const v = targets[i];
         if (v && !v.muted) {
           v.muted = true;
           adState.didMute = true;
         }
+      }
+      if (stateQuery.muted === false && !adState.preAdMuted) {
+        adState.didMute = true;
       }
     } finally {
       isApplyingAdMedia = false;
@@ -1307,6 +1349,7 @@
 
     isApplyingAdMedia = true;
     try {
+      sendPlayerAudioRequest(player, restoreMuted ? 'mute' : 'unmute');
       for (let i = 0; i < targets.length; i++) {
         if (targets[i]) targets[i].muted = restoreMuted;
       }
@@ -1359,6 +1402,7 @@
     restoreAdPlaybackRate(target);
 
     adState.inAd = false;
+    adState.sawAdShowingClass = false;
     adState.adStartedAt = 0;
     adState.video = null;
     resetAdSkipTracking();
@@ -1416,8 +1460,11 @@
           restoreAdPlaybackRate(video);
         }
         adState.inAd = true;
+        adState.sawAdShowingClass = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
         adState.adStartedAt = now;
         resetAdSkipTracking();
+      } else if (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) {
+        adState.sawAdShowingClass = true;
       }
       if (dur > 0) adState.lastObservedDuration = dur;
 
@@ -1521,7 +1568,13 @@
     observedAdPlayer = player;
     adPlayerObserver = new MutationObserver((mutations) => {
       if (!config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) return;
-      if (adState.inAd || player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) {
+      const hasAdClass = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
+      // Run immediately (synchronously, without rAF lag or background-tab throttling) on ad start/end class changes
+      if (hasAdClass !== adState.inAd) {
+        processAdPlayback();
+        return;
+      }
+      if (adState.inAd) {
         queueAdCheck();
         return;
       }
@@ -1533,7 +1586,7 @@
           (m.target && m.target.parentElement && m.target.parentElement.closest && m.target.parentElement.closest('.video-ads, .ytp-ad-module'))
         ) {
           if (isVideoAdActive(player)) {
-            queueAdCheck();
+            processAdPlayback();
           }
           break;
         }
@@ -1656,10 +1709,19 @@
       }, 150);
     });
 
-    // 2. Attach SPA Navigation Listeners (YouTube Custom Events)
+    // 2. Attach SPA Navigation & Unload Listeners (YouTube Custom Events)
+    const restoreAudioOnExit = () => {
+      if (adState.didMute) {
+        const { player, video } = getActivePlayerAndVideo();
+        unmuteAdVideo(video, player);
+      }
+    };
     window.addEventListener('yt-navigate-start', () => {
+      restoreAudioOnExit();
       checkShortsRedirect(config);
     });
+    window.addEventListener('pagehide', restoreAudioOnExit);
+    window.addEventListener('beforeunload', restoreAudioOnExit);
     window.addEventListener('yt-navigate-finish', handleSpaNavigation);
     window.addEventListener('popstate', handleSpaNavigation);
   }
