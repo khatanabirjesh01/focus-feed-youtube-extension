@@ -850,7 +850,7 @@
   }
 
   // =========================================================================
-  // 8. YouTube Video Ad Auto-Skip & Fast-Forward Engine
+  // 8. YouTube Video Ad Auto-Skip, Auto-Mute & Fast-Forward Engine
   // =========================================================================
   const AD_SELECTORS = {
     activeAdPlayer: [
@@ -912,6 +912,8 @@
       '.ytp-ad-player-overlay-skip-or-preview button',
       '.ytp-ad-player-overlay-layout__skip-or-preview-container button',
       '.ytp-ad-survey-interstitial-action-button',
+      'button[aria-label^="Skip" i]',
+      '[role="button"][aria-label^="Skip" i]',
       'button[class*="skip-ad"]',
       'button[class*="ad-skip"]',
       '[role="button"][class*="skip-ad"]',
@@ -926,6 +928,8 @@
   const adState = {
     inAd: false,
     adStartedAt: 0,
+    preAdMuted: null,
+    didMute: false,
     savedPlaybackRate: null,
     video: null,
     skipClickedAt: 0,
@@ -1004,15 +1008,19 @@
   function isSkipCountdownText(rawText) {
     const clean = (rawText || '').replace(/\s+/g, ' ').trim();
     if (!clean) return false;
-    if (/\d/.test(clean)) return true;
+    if (/^\d+(?:\s*s)?$/i.test(clean)) return true;
+    if (/^\d+:\d+$/.test(clean)) return true;
+    if (/\bskip\b.*\bin\s+\d+/i.test(clean)) return true;
+    if (/\bin\s+\d+\s*(?:s|sec|seconds?)?\b/i.test(clean)) return true;
     if (/\bcan\s+skip\b/i.test(clean)) return true;
     if (/\bvideo\s+(?:will\s+)?plays?\s+after\b/i.test(clean)) return true;
-    if (/\bad\s+ends?\b/i.test(clean)) return true;
+    if (/\bad\s+(?:will\s+)?ends?\b/i.test(clean)) return true;
+    if (/^(?:skip\s*)?\d+\b/i.test(clean) || /\b\d+\s*(?:s|sec|seconds?)$/i.test(clean)) return true;
     return false;
   }
 
   /**
-   * Checks that a skip button and its container chain are enabled, un-dimmed, and laid out.
+   * Checks that a skip button and its container chain are enabled and laid out.
    */
   function isControlInteractable(el, stopAt) {
     if (!el || !el.isConnected) return false;
@@ -1033,7 +1041,7 @@
         style.display === 'none' ||
         style.visibility === 'hidden' ||
         style.visibility === 'collapse' ||
-        (!isNaN(opacity) && opacity < 0.6)
+        (!isNaN(opacity) && opacity <= 0.05)
       ) {
         return false;
       }
@@ -1045,7 +1053,7 @@
   }
 
   /**
-   * Returns true if a countdown preview or pie timer is still visible inside or beside the skip slot.
+   * Returns true if an active countdown preview or pie timer is still visible inside or beside the skip slot.
    */
   function hasVisibleCountdownInSlot(el) {
     if (!el) return false;
@@ -1060,7 +1068,14 @@
       for (let i = 0; i < slotCountdowns.length; i++) {
         const cd = slotCountdowns[i];
         if (cd === el || el.contains(cd)) continue;
-        if (isElementVisible(cd)) return true;
+        if (!isElementVisible(cd)) continue;
+        const cdText = collectVisibleText(cd).replace(/\s+/g, ' ').trim();
+        if (
+          isSkipCountdownText(cdText) ||
+          cd.matches('.ytp-ad-timed-pie-countdown-container, .ytp-ad-timed-pie-countdown')
+        ) {
+          return true;
+        }
       }
     }
     return false;
@@ -1076,7 +1091,18 @@
                    document.querySelector('.html5-video-player');
     if (!player) return { player: null, video: null };
 
-    const video = player.querySelector('video.html5-main-video') || player.querySelector('video');
+    let video = player.querySelector('video.html5-main-video');
+    if (!video || video.readyState === 0) {
+      const videos = player.querySelectorAll('video');
+      for (let i = 0; i < videos.length; i++) {
+        const v = videos[i];
+        if (v.readyState > 0 && isFinite(v.duration) && v.duration > 0 && (!v.paused || !video)) {
+          video = v;
+          break;
+        }
+      }
+      if (!video && videos.length > 0) video = videos[0];
+    }
     return { player, video };
   }
 
@@ -1108,6 +1134,7 @@
     if (!el || !el.matches || !el.matches('button, [role="button"], a[role="button"]')) {
       return false;
     }
+    if (el.closest('.ytp-chrome-bottom, .ytp-chrome-top')) return false;
     if (!isControlInteractable(el, player)) return false;
     if (el.closest(AD_SELECTORS.previewContainers)) return false;
 
@@ -1146,10 +1173,8 @@
       }
     }
 
-    // Fallback: match visible buttons inside ad overlay containers by explicit Skip label
-    const overlayButtons = scope.querySelectorAll(
-      '.video-ads button, .ytp-ad-module button, .ytp-ad-player-overlay button, .ytp-ad-player-overlay-layout button, .video-ads [role="button"], .ytp-ad-module [role="button"]'
-    );
+    // Fallback: match visible buttons inside player/ad overlays by explicit Skip label
+    const overlayButtons = scope.querySelectorAll('button, [role="button"]');
     for (let i = 0; i < overlayButtons.length; i++) {
       const btn = overlayButtons[i];
       if (!isClickableSkipButton(btn, player)) continue;
@@ -1164,10 +1189,27 @@
   }
 
   /**
-   * Dispatches pointer/mouse sequence followed by a native click on the Skip button.
+   * Triggers a Skip button click via the page MAIN-world helper first, with local DOM fallback.
    */
   function triggerSkipButtonClick(btn) {
     if (!btn) return false;
+    try {
+      btn.setAttribute('data-ff-skip-target', '1');
+      btn.removeAttribute('data-ff-skip-handled');
+      document.dispatchEvent(new CustomEvent('ff-skip-ad-request'));
+      const handledInMainWorld = btn.getAttribute('data-ff-skip-handled') === '1';
+      btn.removeAttribute('data-ff-skip-target');
+      btn.removeAttribute('data-ff-skip-handled');
+      if (handledInMainWorld) {
+        return true;
+      }
+    } catch (_) {
+      try {
+        btn.removeAttribute('data-ff-skip-target');
+        btn.removeAttribute('data-ff-skip-handled');
+      } catch (__) {}
+    }
+
     try {
       const rect = btn.getBoundingClientRect();
       const clientX = rect.left + rect.width / 2;
@@ -1175,6 +1217,7 @@
       const baseOpts = {
         bubbles: true,
         cancelable: true,
+        composed: true,
         view: window,
         clientX,
         clientY,
@@ -1224,6 +1267,56 @@
     }
   }
 
+  function muteAdVideo(video, player) {
+    if (!video) return;
+    if (adState.preAdMuted === null) {
+      adState.preAdMuted = Boolean(video.muted);
+    }
+    const targets = player ? Array.from(player.querySelectorAll('video')) : [video];
+    if (!targets.includes(video)) targets.push(video);
+
+    isApplyingAdMedia = true;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        const v = targets[i];
+        if (v && !v.muted) {
+          v.muted = true;
+          adState.didMute = true;
+        }
+      }
+    } finally {
+      isApplyingAdMedia = false;
+    }
+  }
+
+  function unmuteAdVideo(video, player) {
+    if (!adState.didMute) {
+      adState.preAdMuted = null;
+      return;
+    }
+    const restoreMuted = Boolean(adState.preAdMuted);
+    const targets = [];
+    if (video) targets.push(video);
+    if (adState.video && adState.video !== video) targets.push(adState.video);
+    if (player) {
+      const playerVideos = player.querySelectorAll('video');
+      for (let i = 0; i < playerVideos.length; i++) {
+        if (!targets.includes(playerVideos[i])) targets.push(playerVideos[i]);
+      }
+    }
+
+    isApplyingAdMedia = true;
+    try {
+      for (let i = 0; i < targets.length; i++) {
+        if (targets[i]) targets[i].muted = restoreMuted;
+      }
+      adState.didMute = false;
+      adState.preAdMuted = null;
+    } finally {
+      isApplyingAdMedia = false;
+    }
+  }
+
   function accelerateAdVideo(video, targetRate) {
     if (!video || !isFinite(targetRate) || targetRate <= 1) return;
     if (adState.savedPlaybackRate === null) {
@@ -1260,8 +1353,9 @@
     adState.fallbackBoostActive = false;
   }
 
-  function restoreAdMediaState(currentVideo) {
+  function restoreAdMediaState(currentVideo, player) {
     const target = currentVideo || adState.video;
+    unmuteAdVideo(target, player);
     restoreAdPlaybackRate(target);
 
     adState.inAd = false;
@@ -1278,16 +1372,16 @@
     try {
       const { player, video } = getActivePlayerAndVideo();
 
-      if (!config.enabled || (!config.adSkip && !config.adFastForward)) {
-        if (adState.inAd || adState.savedPlaybackRate !== null) {
-          restoreAdMediaState(video);
+      if (!config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) {
+        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(video, player);
         }
         return;
       }
 
       if (!player || !video) {
-        if (adState.inAd || adState.savedPlaybackRate !== null) {
-          restoreAdMediaState(null);
+        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(null, player);
         }
         return;
       }
@@ -1298,8 +1392,8 @@
 
       const adShowing = isVideoAdActive(player);
       if (!adShowing) {
-        if (adState.inAd || adState.savedPlaybackRate !== null) {
-          restoreAdMediaState(video);
+        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(video, player);
         }
         if (isFinite(video.currentTime)) adState.lastNormalTime = video.currentTime;
         if (isFinite(video.duration) && video.duration > 0) adState.lastNormalDuration = video.duration;
@@ -1327,11 +1421,18 @@
       }
       if (dur > 0) adState.lastObservedDuration = dur;
 
-      // 1. Auto-Skip Video Ads: Wait through greyed-out timer, then remove ad once Skip is clickable
+      // 1. Auto-Mute Video Ads
+      if (config.adMute) {
+        muteAdVideo(video, player);
+      } else {
+        unmuteAdVideo(video, player);
+      }
+
+      // 2. Auto-Skip Video Ads: Wait through greyed-out timer, then remove ad once Skip is clickable
       if (config.adSkip) {
         const skipBtn = findVisibleSkipButton(player);
         if (skipBtn) {
-          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 400) {
+          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 350) {
             triggerSkipButtonClick(skipBtn);
             adState.lastClickedBtn = skipBtn;
             adState.lastSkipClickAt = now;
@@ -1340,36 +1441,38 @@
             }
           }
 
-          // Fallback ONLY when Skip is already clickable and YouTube ignored synthetic click (>= 450ms)
+          // Fallback when Skip is already clickable and YouTube ignored synthetic click (>= 350ms)
           const clickIgnored = Boolean(
             adState.skipClickedAt &&
-            (now - adState.skipClickedAt) >= 450 &&
-            (player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting'))
+            (now - adState.skipClickedAt) >= 350
           );
 
           if (clickIgnored) {
             const stillOnMainTimeline = adState.lastNormalDuration > 0 &&
               Math.abs(dur - adState.lastNormalDuration) < 0.2 &&
               Math.abs(cur - adState.lastNormalTime) < 1.5 &&
-              (now - adState.adStartedAt) < 1500;
+              (now - adState.adStartedAt) < 800;
 
             if (
-              video.readyState >= 2 &&
+              video.readyState >= 1 &&
               dur > 0 &&
               !stillOnMainTimeline &&
               !video.seeking &&
               adState.fallbackSeekAttempts < 2 &&
-              (now - adState.lastFallbackSeekAt) >= 450 &&
-              cur < dur - 0.1
+              (now - adState.lastFallbackSeekAt) >= 350
             ) {
-              isApplyingAdMedia = true;
-              try {
-                video.currentTime = Math.max(0, dur - 0.05);
-                if (video.paused && !video.ended) {
-                  video.play().catch(() => {});
+              adState.fallbackBoostActive = true;
+              const targetTime = adState.fallbackSeekAttempts === 0 ? Math.max(0, dur - 0.1) : dur;
+              if (cur < targetTime) {
+                isApplyingAdMedia = true;
+                try {
+                  video.currentTime = targetTime;
+                  if (video.paused && !video.ended) {
+                    video.play().catch(() => {});
+                  }
+                } finally {
+                  isApplyingAdMedia = false;
                 }
-              } finally {
-                isApplyingAdMedia = false;
               }
               adState.lastFallbackSeekAt = now;
               adState.fallbackSeekAttempts++;
@@ -1389,7 +1492,7 @@
 
       adState.lastObservedTime = isFinite(video.currentTime) ? video.currentTime : cur;
 
-      // 2. Ad Fast-Forward (or fallback boost if clickable skip was ignored and seeking failed)
+      // 3. Ad Fast-Forward (or fallback boost if clickable skip was ignored)
       const ffRate = parseFloat(config.adFastForwardRate) || 4;
       if (config.adFastForward && ffRate > 1) {
         const targetRate = adState.fallbackBoostActive ? Math.max(ffRate, 16) : ffRate;
@@ -1417,7 +1520,7 @@
     }
     observedAdPlayer = player;
     adPlayerObserver = new MutationObserver((mutations) => {
-      if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
+      if (!config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) return;
       if (adState.inAd || player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting')) {
         queueAdCheck();
         return;
@@ -1455,6 +1558,7 @@
   function applyStoredConfig(stored) {
     config = Object.assign({}, DEFAULT_CONFIG, stored);
     if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
+    if (typeof config.adMute !== 'boolean') config.adMute = DEFAULT_CONFIG.adMute;
     if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
     if (config.fields && typeof config.fields === 'object') {
       for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
@@ -1473,7 +1577,7 @@
       checkShortsRedirect(config);
       // Re-evaluate all visible/checked cards immediately
       filterAllCards(true);
-      // Re-evaluate active ad playback immediately (including restoring rate if disabled)
+      // Re-evaluate active ad playback immediately (including restoring mute/rate if disabled)
       processAdPlayback();
     });
   });
@@ -1525,12 +1629,12 @@
         onDomReady();
       }
 
-      // React immediately to video metadata, playback, or rate resets during ad playback
+      // React immediately to video metadata, playback, mute, or rate resets during ad playback
       const onAdVideoEvent = (e) => {
-        if (isApplyingAdMedia || !config.enabled || (!config.adSkip && !config.adFastForward)) return;
+        if (isApplyingAdMedia || !config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) return;
         if (e.target && e.target.tagName === 'VIDEO') {
           ensureAdPlayerObserver();
-          if (e.type === 'ratechange' || e.type === 'play' || e.type === 'playing') {
+          if (e.type === 'ratechange' || e.type === 'volumechange' || e.type === 'play' || e.type === 'playing') {
             processAdPlayback();
           } else {
             queueAdCheck();
@@ -1542,9 +1646,10 @@
       document.addEventListener('play', onAdVideoEvent, true);
       document.addEventListener('playing', onAdVideoEvent, true);
       document.addEventListener('ratechange', onAdVideoEvent, true);
+      document.addEventListener('volumechange', onAdVideoEvent, true);
       document.addEventListener('ended', onAdVideoEvent, true);
 
-      // Start continuous background ad detection, auto-skip, and fast-forward processing
+      // Start continuous background ad detection, auto-skip, auto-mute, and fast-forward processing
       setInterval(() => {
         ensureAdPlayerObserver();
         processAdPlayback();

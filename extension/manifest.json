@@ -33,6 +33,16 @@
       "matches": [
         "*://*.youtube.com/*"
       ],
+      "js": [
+        "ad_page_helper.js"
+      ],
+      "world": "MAIN",
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "*://*.youtube.com/*"
+      ],
       "css": [
         "styles.css"
       ],

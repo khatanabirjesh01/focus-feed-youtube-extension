@@ -24,6 +24,7 @@
   const toggleWatchSuggestions = document.getElementById('toggle-watch-suggestions');
   const toggleComments = document.getElementById('toggle-comments');
   const toggleAdSkip = document.getElementById('toggle-ad-skip');
+  const toggleAdMute = document.getElementById('toggle-ad-mute');
   const toggleAdFastForward = document.getElementById('toggle-ad-fast-forward');
   const selectAdFfRate = document.getElementById('select-ad-ff-rate');
 
@@ -238,6 +239,11 @@
   toggleAdSkip.addEventListener('change', () => {
     config.adSkip = toggleAdSkip.checked;
     saveConfig(config, config.adSkip ? 'Auto-Skip Video Ads enabled' : 'Auto-Skip Video Ads disabled');
+  });
+
+  toggleAdMute.addEventListener('change', () => {
+    config.adMute = toggleAdMute.checked;
+    saveConfig(config, config.adMute ? 'Auto-Mute Video Ads enabled' : 'Auto-Mute Video Ads disabled');
   });
 
   toggleAdFastForward.addEventListener('change', () => {
@@ -1012,6 +1018,7 @@
           blockWatchSuggestions: typeof imported.blockWatchSuggestions === 'boolean' ? imported.blockWatchSuggestions : DEFAULT_CONFIG.blockWatchSuggestions,
           blockComments: typeof imported.blockComments === 'boolean' ? imported.blockComments : DEFAULT_CONFIG.blockComments,
           adSkip: typeof imported.adSkip === 'boolean' ? imported.adSkip : DEFAULT_CONFIG.adSkip,
+          adMute: typeof imported.adMute === 'boolean' ? imported.adMute : DEFAULT_CONFIG.adMute,
           adFastForward: typeof imported.adFastForward === 'boolean' ? imported.adFastForward : DEFAULT_CONFIG.adFastForward,
           adFastForwardRate: typeof imported.adFastForwardRate === 'number' ? imported.adFastForwardRate : DEFAULT_CONFIG.adFastForwardRate,
           alwaysAllowChannels: Array.isArray(imported.alwaysAllowChannels) ? imported.alwaysAllowChannels : [],
@@ -1425,6 +1432,7 @@
     toggleWatchSuggestions.checked = Boolean(config.blockWatchSuggestions);
     toggleComments.checked = Boolean(config.blockComments);
     toggleAdSkip.checked = Boolean(config.adSkip);
+    toggleAdMute.checked = Boolean(config.adMute);
     toggleAdFastForward.checked = Boolean(config.adFastForward);
     selectAdFfRate.value = String(config.adFastForwardRate || 4);
 
@@ -1437,6 +1445,7 @@
     chrome.storage.local.get(null, (stored) => {
       config = Object.assign({}, DEFAULT_CONFIG, stored || {});
       if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
+      if (typeof config.adMute !== 'boolean') config.adMute = DEFAULT_CONFIG.adMute;
       if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
       // Ensure fields exist and include any newly added default categories
       if (!config.fields || typeof config.fields !== 'object') {

@@ -252,6 +252,7 @@ const DEFAULT_CONFIG = {
   blockWatchSuggestions: false,
   blockComments: false,
   adSkip: true,
+  adMute: true,
   adFastForward: true,
   adFastForwardRate: 4,
   activePresetId: null,      // null = Custom / Free Changes mode (not saved to any preset)
@@ -277,6 +278,7 @@ const DEFAULT_PRESETS = {
       blockWatchSuggestions: true,
       blockComments: true,
       adSkip: true,
+      adMute: true,
       adFastForward: false,
       adFastForwardRate: 4,
       alwaysAllowChannels: [],
@@ -312,6 +314,7 @@ const DEFAULT_PRESETS = {
       blockWatchSuggestions: true,
       blockComments: true,
       adSkip: true,
+      adMute: true,
       adFastForward: false,
       adFastForwardRate: 4,
       alwaysAllowChannels: [],
@@ -323,7 +326,7 @@ const DEFAULT_PRESETS = {
   'preset_casual': {
     id: 'preset_casual',
     name: 'Casual & Balanced',
-    description: 'Comfortable browsing: Auto-skips and fast-forwards video ads and blocks Shorts, while keeping recommendations, comments, and topics open.',
+    description: 'Comfortable browsing: Auto-skips, mutes, and fast-forwards video ads and blocks Shorts, while keeping recommendations, comments, and topics open.',
     isBuiltIn: true,
     createdAt: 1700000000000,
     config: {
@@ -333,6 +336,7 @@ const DEFAULT_PRESETS = {
       blockWatchSuggestions: false,
       blockComments: false,
       adSkip: true,
+      adMute: true,
       adFastForward: true,
       adFastForwardRate: 4,
       alwaysAllowChannels: [],
@@ -355,6 +359,7 @@ function extractPresetConfig(cfg) {
     blockWatchSuggestions: typeof cfg.blockWatchSuggestions === 'boolean' ? cfg.blockWatchSuggestions : false,
     blockComments: typeof cfg.blockComments === 'boolean' ? cfg.blockComments : false,
     adSkip: typeof cfg.adSkip === 'boolean' ? cfg.adSkip : true,
+    adMute: typeof cfg.adMute === 'boolean' ? cfg.adMute : true,
     adFastForward: typeof cfg.adFastForward === 'boolean' ? cfg.adFastForward : false,
     adFastForwardRate: parseFloat(cfg.adFastForwardRate) || 4,
     alwaysAllowChannels: Array.isArray(cfg.alwaysAllowChannels) ? JSON.parse(JSON.stringify(cfg.alwaysAllowChannels)) : [],
