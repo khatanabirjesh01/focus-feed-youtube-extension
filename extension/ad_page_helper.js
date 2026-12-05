@@ -30,15 +30,23 @@
         } catch (_) {}
       }
 
+      const pointerOpts = Object.assign({}, baseOpts, {
+        pointerId: 1,
+        pointerType: 'mouse',
+        isPrimary: true,
+        width: 1,
+        height: 1
+      });
+
       if (typeof PointerEvent === 'function') {
-        el.dispatchEvent(new PointerEvent('pointerover', baseOpts));
-        el.dispatchEvent(new PointerEvent('pointerenter', Object.assign({}, baseOpts, { bubbles: false })));
-        el.dispatchEvent(new PointerEvent('pointerdown', baseOpts));
+        el.dispatchEvent(new PointerEvent('pointerover', pointerOpts));
+        el.dispatchEvent(new PointerEvent('pointerenter', Object.assign({}, pointerOpts, { bubbles: false })));
+        el.dispatchEvent(new PointerEvent('pointerdown', pointerOpts));
       }
       el.dispatchEvent(new MouseEvent('mouseover', baseOpts));
       el.dispatchEvent(new MouseEvent('mousedown', baseOpts));
       if (typeof PointerEvent === 'function') {
-        el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, baseOpts, { buttons: 0 })));
+        el.dispatchEvent(new PointerEvent('pointerup', Object.assign({}, pointerOpts, { buttons: 0 })));
       }
       el.dispatchEvent(new MouseEvent('mouseup', Object.assign({}, baseOpts, { buttons: 0 })));
       el.click();

@@ -1053,13 +1053,49 @@
   }
 
   /**
+   * Queries selectors across standard DOM and any open Shadow DOM subtrees inside root.
+   */
+  function queryAllDeep(root, selector) {
+    const results = [];
+    if (!root || !root.querySelectorAll) return results;
+    const direct = root.querySelectorAll(selector);
+    for (let i = 0; i < direct.length; i++) results.push(direct[i]);
+
+    const walkShadows = (node) => {
+      if (!node || !node.querySelectorAll) return;
+      const all = node.querySelectorAll('*');
+      for (let i = 0; i < all.length; i++) {
+        if (all[i].shadowRoot) {
+          const shadowHits = all[i].shadowRoot.querySelectorAll(selector);
+          for (let j = 0; j < shadowHits.length; j++) results.push(shadowHits[j]);
+          walkShadows(all[i].shadowRoot);
+        }
+      }
+    };
+    walkShadows(root);
+    return results;
+  }
+
+  /**
    * Returns true if an active countdown preview or pie timer is still visible inside or beside the skip slot.
    */
-  function hasVisibleCountdownInSlot(el) {
+  function hasVisibleCountdownInSlot(el, hasExplicitSkipLabel) {
     if (!el) return false;
+
+    const isActiveCountdownNode = (cd) => {
+      if (!isElementVisible(cd)) return false;
+      const cdText = collectVisibleText(cd).replace(/\s+/g, ' ').trim();
+      if (isSkipCountdownText(cdText)) return true;
+      // Only treat an empty/non-text pie SVG as blocking if the button does NOT already show an explicit Skip label
+      if (!hasExplicitSkipLabel && cd.matches('.ytp-ad-timed-pie-countdown-container, .ytp-ad-timed-pie-countdown')) {
+        return true;
+      }
+      return false;
+    };
+
     const insideCountdowns = el.querySelectorAll(AD_SELECTORS.countdownElements);
     for (let i = 0; i < insideCountdowns.length; i++) {
-      if (isElementVisible(insideCountdowns[i])) return true;
+      if (isActiveCountdownNode(insideCountdowns[i])) return true;
     }
 
     const slot = el.closest(AD_SELECTORS.skipSlots);
@@ -1068,14 +1104,7 @@
       for (let i = 0; i < slotCountdowns.length; i++) {
         const cd = slotCountdowns[i];
         if (cd === el || el.contains(cd)) continue;
-        if (!isElementVisible(cd)) continue;
-        const cdText = collectVisibleText(cd).replace(/\s+/g, ' ').trim();
-        if (
-          isSkipCountdownText(cdText) ||
-          cd.matches('.ytp-ad-timed-pie-countdown-container, .ytp-ad-timed-pie-countdown')
-        ) {
-          return true;
-        }
+        if (isActiveCountdownNode(cd)) return true;
       }
     }
     return false;
@@ -1085,10 +1114,20 @@
    * Resolves the active YouTube player and its primary HTML5 video element.
    */
   function getActivePlayerAndVideo() {
-    const adPlayer = document.querySelector(AD_SELECTORS.activeAdPlayer);
-    const player = adPlayer ||
-                   document.getElementById('movie_player') ||
-                   document.querySelector('.html5-video-player');
+    let player = document.querySelector(AD_SELECTORS.activeAdPlayer);
+    if (!player) {
+      const candidates = document.querySelectorAll('#movie_player, .html5-video-player');
+      for (let i = 0; i < candidates.length; i++) {
+        const p = candidates[i];
+        if (isElementVisible(p)) {
+          player = p;
+          break;
+        }
+      }
+      if (!player) {
+        player = document.getElementById('movie_player') || document.querySelector('.html5-video-player');
+      }
+    }
     if (!player) return { player: null, video: null };
 
     let video = player.querySelector('video.html5-main-video');
@@ -1136,8 +1175,11 @@
   /**
    * Validates that a skip button candidate is visible, enabled, clickable, and no longer counting down.
    */
-  function isClickableSkipButton(el, player) {
-    if (!el || !el.matches || !el.matches('button, [role="button"], a[role="button"]')) {
+  function isClickableSkipButton(el, player, isExplicitSkipSelector = false) {
+    if (!el || !el.matches) return false;
+    const isInteractiveTag = el.matches('button, [role="button"], a[role="button"], a');
+    const isKnownSkipClass = el.matches('.ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern, .ytp-ad-survey-interstitial-action-button');
+    if (!isInteractiveTag && !(isExplicitSkipSelector && isKnownSkipClass)) {
       return false;
     }
     if (el.closest('.ytp-chrome-bottom, .ytp-chrome-top')) return false;
@@ -1147,16 +1189,20 @@
     const elStyle = window.getComputedStyle(el);
     if (elStyle.pointerEvents === 'none') return false;
 
-    if (hasVisibleCountdownInSlot(el)) return false;
-
     const visibleText = collectVisibleText(el).replace(/\s+/g, ' ').trim();
     const aria = (el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
     const title = (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
 
-    if (!visibleText && !aria && !title) return false;
     if (isSkipCountdownText(visibleText) || isSkipCountdownText(aria) || isSkipCountdownText(title)) {
       return false;
     }
+
+    const hasExplicitSkipLabel = /^skip(?:\s+ads?)?$/i.test(visibleText) || /^skip(?:\s+ads?)?$/i.test(aria);
+    if (!visibleText && !aria && !title && !(isExplicitSkipSelector && isKnownSkipClass)) {
+      return false;
+    }
+
+    if (hasVisibleCountdownInSlot(el, hasExplicitSkipLabel)) return false;
 
     return true;
   }
@@ -1166,24 +1212,24 @@
    */
   function findVisibleSkipButton(player) {
     const scope = player || document;
-    const candidates = scope.querySelectorAll(AD_SELECTORS.skipButtons);
+    const candidates = queryAllDeep(scope, AD_SELECTORS.skipButtons);
 
     for (let i = 0; i < candidates.length; i++) {
       let btn = candidates[i];
-      if (!btn.matches('button, [role="button"], a[role="button"]')) {
-        const inner = btn.querySelector('button, [role="button"], a[role="button"]');
+      if (!btn.matches('button, [role="button"], a[role="button"], .ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern')) {
+        const inner = btn.querySelector('button, [role="button"], a[role="button"], .ytp-skip-ad-button, .ytp-ad-skip-button, .ytp-ad-skip-button-modern');
         if (inner) btn = inner;
       }
-      if (isClickableSkipButton(btn, player)) {
+      if (isClickableSkipButton(btn, player, true)) {
         return btn;
       }
     }
 
-    // Fallback: match visible buttons inside player/ad overlays by explicit Skip label
-    const overlayButtons = scope.querySelectorAll('button, [role="button"]');
+    // Fallback: match visible buttons inside player/ad overlays (and open shadow roots) by explicit Skip label
+    const overlayButtons = queryAllDeep(scope, 'button, [role="button"], a');
     for (let i = 0; i < overlayButtons.length; i++) {
       const btn = overlayButtons[i];
-      if (!isClickableSkipButton(btn, player)) continue;
+      if (!isClickableSkipButton(btn, player, false)) continue;
       const text = collectVisibleText(btn).replace(/\s+/g, ' ').trim();
       const aria = (btn.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
       if (/^skip(?:\s+ads?)?$/i.test(text) || /^skip(?:\s+ads?)?$/i.test(aria)) {
@@ -1428,8 +1474,19 @@
               (now - adState.lastFallbackSeekAt) >= 250
             ) {
               adState.fallbackBoostActive = true;
-              const targetTime = adState.fallbackSeekAttempts === 0 ? Math.max(0, dur - 0.1) : dur;
-              if (cur < targetTime) {
+              let bufferedEnd = dur;
+              try {
+                if (video.buffered && video.buffered.length > 0) {
+                  bufferedEnd = video.buffered.end(video.buffered.length - 1);
+                }
+              } catch (_) {}
+
+              const desiredEnd = adState.fallbackSeekAttempts === 0 ? Math.max(0, dur - 0.1) : dur;
+              const targetTime = (dur - 0.5 <= bufferedEnd)
+                ? desiredEnd
+                : Math.max(cur, bufferedEnd - 0.1);
+
+              if (cur < targetTime - 0.05) {
                 isApplyingAdMedia = true;
                 try {
                   video.currentTime = targetTime;
