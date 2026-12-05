@@ -10,6 +10,17 @@ object YouTubeNodeInspector {
 
     const val YOUTUBE_PACKAGE = "com.google.android.youtube"
 
+    enum class AdState {
+        NONE,
+        ACTIVE_COUNTDOWN,
+        SKIP_READY
+    }
+
+    data class AdInspectionResult(
+        val state: AdState,
+        val skipNode: AccessibilityNodeInfo? = null
+    )
+
     private val SHORTS_PLAYER_IDS = listOf(
         "$YOUTUBE_PACKAGE:id/reel_recycler",
         "$YOUTUBE_PACKAGE:id/reel_watch_fragment_root",
@@ -24,7 +35,11 @@ object YouTubeNodeInspector {
         "$YOUTUBE_PACKAGE:id/skip_ad_button",
         "$YOUTUBE_PACKAGE:id/skip_ad_button_text",
         "$YOUTUBE_PACKAGE:id/modern_skip_ad_text",
-        "$YOUTUBE_PACKAGE:id/skip_ad_button_container"
+        "$YOUTUBE_PACKAGE:id/modern_skip_ad_button",
+        "$YOUTUBE_PACKAGE:id/skip_ad_button_modern",
+        "$YOUTUBE_PACKAGE:id/skip_ad_button_container",
+        "$YOUTUBE_PACKAGE:id/skip_ad_text",
+        "$YOUTUBE_PACKAGE:id/ad_skip_button"
     )
 
     private val AD_INDICATOR_IDS = listOf(
@@ -32,7 +47,8 @@ object YouTubeNodeInspector {
         "$YOUTUBE_PACKAGE:id/ad_countdown",
         "$YOUTUBE_PACKAGE:id/ad_overlay",
         "$YOUTUBE_PACKAGE:id/player_ad_overlay",
-        "$YOUTUBE_PACKAGE:id/ad_cta_button"
+        "$YOUTUBE_PACKAGE:id/ad_cta_button",
+        "$YOUTUBE_PACKAGE:id/ad_badge"
     ) + SKIP_AD_IDS
 
     private val WATCH_PLAYER_IDS = listOf(
@@ -76,43 +92,238 @@ object YouTubeNodeInspector {
         "$YOUTUBE_PACKAGE:id/watch_next_feed"
     )
 
+    private val SKIP_READY_EXACT = setOf("skip", "skip ad", "skip ads")
+    private val AD_COUNTDOWN_REGEX = Regex("""^(skip\s+in\s+\d+|you\s+can\s+skip.*|\d+\s*s?)$""", RegexOption.IGNORE_CASE)
+    private val AD_ORDINAL_REGEX = Regex("""\bad\s+\d+\s+of\s+\d+\b""", RegexOption.IGNORE_CASE)
+
     fun isShortsPlayerActive(root: AccessibilityNodeInfo): Boolean {
         return SHORTS_PLAYER_IDS.any { id -> hasVisibleNodeById(root, id) }
     }
 
-    fun isAdOverlayVisible(root: AccessibilityNodeInfo): Boolean {
-        return AD_INDICATOR_IDS.any { id -> hasVisibleNodeById(root, id) }
-    }
+    /**
+     * Inspects the active YouTube player for an ad and determines whether:
+     * - no ad is present (NONE)
+     * - an ad or greyed-out skip countdown is still running (ACTIVE_COUNTDOWN)
+     * - the Skip button is enabled, visible, and ready to click (SKIP_READY)
+     */
+    fun inspectAdState(
+        root: AccessibilityNodeInfo,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): AdInspectionResult {
+        var adDetected = false
 
-    fun tryClickSkipAd(root: AccessibilityNodeInfo, screenHeightPx: Int): Boolean {
+        // 1. Check known Skip Ad resource IDs first
         for (id in SKIP_AD_IDS) {
             val nodes = safeFindById(root, id)
             for (node in nodes) {
-                if (safeIsVisible(node) && clickUpTree(node, 4)) return true
-            }
-        }
-
-        val maxTop = (screenHeightPx * 0.62f).toInt()
-        for (query in listOf("Skip Ad", "Skip Ads", "Skip")) {
-            val nodes = safeFindByText(root, query)
-            for (node in nodes) {
                 if (!safeIsVisible(node)) continue
-                val txt = node.text?.toString()?.trim()?.lowercase() ?: ""
-                val desc = node.contentDescription?.toString()?.trim()?.lowercase() ?: ""
-                val matched = txt in setOf("skip", "skip ad", "skip ads") ||
-                    desc in setOf("skip", "skip ad", "skip ads")
-                if (!matched) continue
-
-                val resId = node.viewIdResourceName?.lowercase() ?: ""
-                val bounds = safeGetBounds(node) ?: continue
-                val isPlayerButton = resId.contains("skip") ||
-                    resId.contains("ad") ||
-                    (bounds.top in 0..maxTop && bounds.height() <= (screenHeightPx * 0.14f))
-
-                if (isPlayerButton && clickUpTree(node, 4)) return true
+                adDetected = true
+                val label = readNodeLabel(node)
+                if (!isSkipCountdownText(label)) {
+                    val clickable = findCompactClickableTarget(node, screenWidthPx, screenHeightPx)
+                    if (clickable != null) {
+                        return AdInspectionResult(AdState.SKIP_READY, clickable)
+                    }
+                }
             }
         }
+
+        // 2. Check legacy/modern ad indicator IDs
+        for (id in AD_INDICATOR_IDS) {
+            if (hasVisibleNodeById(root, id)) {
+                adDetected = true
+                break
+            }
+        }
+
+        // 3. Scan inside active player bounds (catches Litho nodes that use contentDescription or lack view IDs)
+        val playerContainer = findPrimaryPlayerContainer(root, screenWidthPx)
+        val fallbackBottom = if (screenWidthPx > screenHeightPx) {
+            screenHeightPx // Landscape fullscreen: Skip button sits near bottom-right
+        } else {
+            (screenHeightPx * 0.58f).toInt()
+        }
+        val playerRect = playerContainer?.let { safeGetBounds(it) }
+            ?: Rect(0, 0, screenWidthPx, fallbackBottom)
+
+        val scanRoot = playerContainer ?: root
+        val scanResult = scanSubtreeForAdAndSkip(
+            node = scanRoot,
+            playerRect = playerRect,
+            screenWidthPx = screenWidthPx,
+            screenHeightPx = screenHeightPx,
+            depth = 0,
+            maxDepth = if (playerContainer != null) 14 else 10
+        )
+
+        if (scanResult.skipTarget != null) {
+            return AdInspectionResult(AdState.SKIP_READY, scanResult.skipTarget)
+        }
+        if (adDetected || scanResult.adMarkerSeen) {
+            return AdInspectionResult(AdState.ACTIVE_COUNTDOWN, null)
+        }
+        return AdInspectionResult(AdState.NONE, null)
+    }
+
+    fun tryClickTarget(target: AccessibilityNodeInfo?): Boolean {
+        if (target == null) return false
+        return try {
+            target.isVisibleToUser &&
+                target.isEnabled &&
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun isSkipReadyLabel(rawText: String?): Boolean {
+        val clean = (rawText ?: "").trim().lowercase()
+        return clean in SKIP_READY_EXACT
+    }
+
+    fun isSkipCountdownText(rawText: String?): Boolean {
+        val clean = (rawText ?: "").trim().lowercase()
+        if (clean.isEmpty()) return false
+        if (AD_COUNTDOWN_REGEX.matches(clean)) return true
+        if (clean.contains("skip in ") || clean.contains("can skip")) return true
         return false
+    }
+
+    fun isAdTextMarker(rawText: String?): Boolean {
+        val clean = (rawText ?: "").trim().lowercase()
+        if (clean.isEmpty()) return false
+        return clean == "sponsored" ||
+            clean.startsWith("sponsored ") ||
+            clean.startsWith("sponsored·") ||
+            clean.startsWith("ad ·") ||
+            clean.startsWith("ad:") ||
+            AD_ORDINAL_REGEX.containsMatchIn(clean) ||
+            clean.contains("video will play after ad") ||
+            isSkipCountdownText(clean) ||
+            isSkipReadyLabel(clean)
+    }
+
+    fun isCompactSkipBounds(
+        boundsWidth: Int,
+        boundsHeight: Int,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): Boolean {
+        if (boundsWidth < 20 || boundsHeight < 20) return false
+        val maxW = (screenWidthPx * 0.45f).toInt().coerceAtLeast(100)
+        val maxH = (screenHeightPx * 0.22f).toInt().coerceAtLeast(60)
+        return boundsWidth <= maxW && boundsHeight <= maxH
+    }
+
+    private data class SubtreeAdScan(var adMarkerSeen: Boolean = false, var skipTarget: AccessibilityNodeInfo? = null)
+
+    private fun scanSubtreeForAdAndSkip(
+        node: AccessibilityNodeInfo,
+        playerRect: Rect,
+        screenWidthPx: Int,
+        screenHeightPx: Int,
+        depth: Int,
+        maxDepth: Int
+    ): SubtreeAdScan {
+        val result = SubtreeAdScan()
+        if (depth > maxDepth) return result
+        try {
+            if (!safeIsVisible(node)) return result
+            val bounds = safeGetBounds(node)
+            if (bounds != null && !Rect.intersects(bounds, playerRect)) {
+                return result
+            }
+
+            val txt = node.text?.toString()?.trim() ?: ""
+            val desc = node.contentDescription?.toString()?.trim() ?: ""
+
+            if (isSkipReadyLabel(txt) || isSkipReadyLabel(desc)) {
+                result.adMarkerSeen = true
+                if (!isSkipCountdownText(txt) && !isSkipCountdownText(desc)) {
+                    val clickable = findCompactClickableTarget(node, screenWidthPx, screenHeightPx)
+                    if (clickable != null) {
+                        result.skipTarget = clickable
+                        return result
+                    }
+                }
+            } else if (isAdTextMarker(txt) || isAdTextMarker(desc)) {
+                result.adMarkerSeen = true
+            }
+
+            val count = node.childCount.coerceAtMost(24)
+            for (i in 0 until count) {
+                val child = node.getChild(i) ?: continue
+                val childScan = scanSubtreeForAdAndSkip(
+                    child,
+                    playerRect,
+                    screenWidthPx,
+                    screenHeightPx,
+                    depth + 1,
+                    maxDepth
+                )
+                if (childScan.adMarkerSeen) result.adMarkerSeen = true
+                if (childScan.skipTarget != null) {
+                    result.skipTarget = childScan.skipTarget
+                    return result
+                }
+            }
+        } catch (_: Exception) {
+        }
+        return result
+    }
+
+    private fun findCompactClickableTarget(
+        node: AccessibilityNodeInfo,
+        screenWidthPx: Int,
+        screenHeightPx: Int
+    ): AccessibilityNodeInfo? {
+        return try {
+            if (!node.isEnabled || !safeIsVisible(node)) return null
+            var current: AccessibilityNodeInfo? = node
+            var depth = 0
+            while (current != null && depth < 7) {
+                if (!current.isEnabled) return null
+                val b = safeGetBounds(current) ?: return null
+                if (!isCompactSkipBounds(b.width(), b.height(), screenWidthPx, screenHeightPx)) {
+                    // Reached a container too large to be the Skip pill (e.g. full video player overlay)
+                    return null
+                }
+                val supportsClickAction = current.isClickable ||
+                    current.actionList.any { it.id == AccessibilityNodeInfo.ACTION_CLICK }
+                if (supportsClickAction && safeIsVisible(current)) {
+                    return current
+                }
+                current = current.parent
+                depth++
+            }
+            null
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun findPrimaryPlayerContainer(root: AccessibilityNodeInfo, screenWidthPx: Int): AccessibilityNodeInfo? {
+        val minWidth = (screenWidthPx * 0.55f).toInt()
+        for (id in WATCH_PLAYER_IDS) {
+            val nodes = safeFindById(root, id)
+            for (n in nodes) {
+                if (!safeIsVisible(n)) continue
+                val r = safeGetBounds(n) ?: continue
+                if (r.width() >= minWidth && r.height() >= 120) return n
+            }
+        }
+        return null
+    }
+
+    private fun readNodeLabel(node: AccessibilityNodeInfo): String {
+        return try {
+            val t = node.text?.toString()?.trim()
+            if (!t.isNullOrEmpty()) return t
+            node.contentDescription?.toString()?.trim() ?: ""
+        } catch (_: Exception) {
+            ""
+        }
     }
 
     fun isCommentsPanelOpen(root: AccessibilityNodeInfo, screenHeightPx: Int): Boolean {

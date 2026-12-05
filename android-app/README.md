@@ -8,7 +8,7 @@ A lightweight, 100% offline Android companion app (`AccessibilityService` + `TYP
 
 1. **Block YouTube Shorts:** Masks the Shorts bottom navigation tab and immediately exits any Shorts player opened inside YouTube.
 2. **Only Search Mode (Hide Home Feed):** Covers the Home recommendation feed while keeping YouTube's Search bar, Search results, Subscriptions, and Watch playback accessible.
-3. **Auto-Tap "Skip Ad":** Automatically taps visible `"Skip"` / `"Skip Ad"` buttons in the YouTube player.
+3. **Auto-Skip Video Ads:** Watches ad countdowns and automatically taps `"Skip"` / `"Skip Ad"` as soon as the greyed-out timer ends and Skip becomes clickable.
 4. **Auto-Mute Video Ads:** Optionally mutes media audio during ads and restores sound when playback resumes.
 5. **Block Comments & Live Chat:** Auto-closes opened Comments or Live Chat drawers.
 6. **Cancel "Up Next" Autoplay:** Automatically taps Cancel on the Up Next countdown overlay.

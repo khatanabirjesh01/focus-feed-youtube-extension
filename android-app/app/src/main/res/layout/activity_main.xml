@@ -483,7 +483,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Auto-Tap 'Skip Ad'"
+                        android:text="Auto-Skip Video Ads"
                         android:textColor="@color/text_primary"
                         android:textSize="14sp"
                         android:textStyle="bold" />
@@ -492,7 +492,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginTop="2dp"
-                        android:text="Automatically clicks 'Skip' / 'Skip Ad' buttons in the YouTube player."
+                        android:text="Monitors ad countdowns and automatically taps Skip once the greyed-out timer ends and Skip becomes clickable."
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </LinearLayout>

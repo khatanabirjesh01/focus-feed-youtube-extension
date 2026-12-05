@@ -72,7 +72,7 @@ focus-feed-youtube-extension/
 - **Features Inside the Official YouTube App:**
   - **Block YouTube Shorts:** Masks the Shorts bottom navigation tab and immediately exits opened Shorts videos.
   - **Only Search Mode:** Covers the Home recommendation feed with a clean Search screen while keeping Search, Search Results, Subscriptions, and Watch playback accessible.
-  - **Auto-Tap "Skip Ad":** Automatically clicks `"Skip"` / `"Skip Ad"` buttons in the YouTube player.
+  - **Auto-Skip Video Ads:** Monitors ad countdowns and automatically taps `"Skip"` / `"Skip Ad"` once the greyed-out timer ends and Skip becomes clickable.
   - **Auto-Mute Video Ads:** Optionally mutes media audio during ad overlays and restores volume when playback resumes.
   - **Block Comments & Live Chat:** Auto-closes Comments and Live Chat drawers when opened.
   - **Cancel "Up Next" Autoplay:** Automatically taps Cancel on Up Next countdowns.

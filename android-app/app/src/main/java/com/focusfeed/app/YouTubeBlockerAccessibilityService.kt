@@ -27,7 +27,8 @@ class YouTubeBlockerAccessibilityService : AccessibilityService() {
     companion object {
         private const val EVENT_THROTTLE_MS = 120L
         private const val ACTION_COOLDOWN_MS = 1500L
-        private const val AD_SKIP_COOLDOWN_MS = 500L
+        private const val AD_SKIP_COOLDOWN_MS = 650L
+        private const val AD_POLL_INTERVAL_MS = 200L
         private const val COMMENTS_COOLDOWN_MS = 800L
         private const val TOAST_COOLDOWN_MS = 2200L
         private const val WATCHDOG_INTERVAL_MS = 300L
@@ -45,7 +46,37 @@ class YouTubeBlockerAccessibilityService : AccessibilityService() {
 
     private var mutedByAdEngine = false
     private var watchdogRunning = false
+    private var adPollRunning = false
     private var nullRootStreak = 0
+
+    private val adPollRunnable = object : Runnable {
+        override fun run() {
+            val cfg = ConfigRepository.getConfig(this@YouTubeBlockerAccessibilityService)
+            if (!cfg.enabled || ConfigRepository.isSnoozed() || (!cfg.adSkip && !cfg.adMute)) {
+                adPollRunning = false
+                restoreAudioIfMuted()
+                return
+            }
+
+            val root = safeRoot()
+            if (root == null || root.packageName?.toString() != YouTubeNodeInspector.YOUTUBE_PACKAGE) {
+                adPollRunning = false
+                restoreAudioIfMuted()
+                return
+            }
+
+            val metrics = resources.displayMetrics
+            val adResult = YouTubeNodeInspector.inspectAdState(root, metrics.widthPixels, metrics.heightPixels)
+            if (adResult.state == YouTubeNodeInspector.AdState.NONE) {
+                adPollRunning = false
+                restoreAudioIfMuted()
+                return
+            }
+
+            handleAdInspectionResult(adResult, cfg, SystemClock.elapsedRealtime())
+            mainHandler.postDelayed(this, AD_POLL_INTERVAL_MS)
+        }
+    }
 
     private val configListener: () -> Unit = {
         mainHandler.post {
@@ -143,20 +174,18 @@ class YouTubeBlockerAccessibilityService : AccessibilityService() {
             return
         }
 
-        // 2. Ad Detection: Auto-Tap Skip Ad & Optional Auto-Mute
-        if (YouTubeNodeInspector.isAdOverlayVisible(root)) {
-            if (cfg.adSkip && (now - lastAdClickMs) > AD_SKIP_COOLDOWN_MS) {
-                if (YouTubeNodeInspector.tryClickSkipAd(root, screenH)) {
-                    lastAdClickMs = now
-                    ConfigRepository.incrementStat(this, ConfigRepository.StatField.AD_SKIPPED)
-                }
-            }
-            if (cfg.adMute) {
-                muteAudioForAd()
+        // 2. Ad Detection: Watch countdown and auto-click Skip once clickable, plus optional Auto-Mute
+        if (cfg.adSkip || cfg.adMute) {
+            val adResult = YouTubeNodeInspector.inspectAdState(root, screenW, screenH)
+            if (adResult.state != YouTubeNodeInspector.AdState.NONE) {
+                handleAdInspectionResult(adResult, cfg, now)
+                ensureAdPollRunning()
             } else {
+                stopAdPoll()
                 restoreAudioIfMuted()
             }
         } else {
+            stopAdPoll()
             restoreAudioIfMuted()
         }
 
@@ -290,7 +319,44 @@ class YouTubeBlockerAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun handleAdInspectionResult(
+        adResult: YouTubeNodeInspector.AdInspectionResult,
+        cfg: ShieldConfig,
+        now: Long
+    ) {
+        if (
+            cfg.adSkip &&
+            adResult.state == YouTubeNodeInspector.AdState.SKIP_READY &&
+            (now - lastAdClickMs) > AD_SKIP_COOLDOWN_MS
+        ) {
+            if (YouTubeNodeInspector.tryClickTarget(adResult.skipNode)) {
+                lastAdClickMs = now
+                ConfigRepository.incrementStat(this, ConfigRepository.StatField.AD_SKIPPED)
+            }
+        }
+        if (cfg.adMute) {
+            muteAudioForAd()
+        } else {
+            restoreAudioIfMuted()
+        }
+    }
+
+    private fun ensureAdPollRunning() {
+        if (!adPollRunning) {
+            adPollRunning = true
+            mainHandler.postDelayed(adPollRunnable, AD_POLL_INTERVAL_MS)
+        }
+    }
+
+    private fun stopAdPoll() {
+        if (adPollRunning) {
+            adPollRunning = false
+            mainHandler.removeCallbacks(adPollRunnable)
+        }
+    }
+
     private fun clearAllActiveProtections() {
+        stopAdPoll()
         overlayManager?.hideAll()
         restoreAudioIfMuted()
     }
