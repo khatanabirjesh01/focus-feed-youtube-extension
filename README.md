@@ -60,7 +60,6 @@ focus-feed-youtube-extension/
   - **Block Watch Suggestions:** Hides watch-page recommendation feeds and end-screen overlays.
   - **Comments & Live Chat Blocker:** Hides comment sections and live chat frames.
   - **Auto-Skip Video Ads:** Monitors ad countdowns and automatically removes the ad the moment the greyed-out timer ends and Skip becomes clickable.
-  - **Auto-Mute Video Ads:** Automatically mutes audio during video ads and restores your previous mute state when your video resumes.
   - **Ad Fast-Forward:** Speeds up video ads (`1x–16x`) and automatically restores normal playback speed when your video resumes.
   - **Blocked Channels & Collaboration Detection:** Blocks channels across bylines, avatars, `@handle`s, joint collaborations, and title mentions.
   - **Always-Allow Channels:** Supreme override over categories, keywords, and Shorts Blocker.

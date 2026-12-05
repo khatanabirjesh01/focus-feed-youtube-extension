@@ -1,6 +1,6 @@
 /**
- * FocusFeed - Page-Context Ad Helper (ad_page_helper.js)
- * Runs in the page MAIN world so skip clicks and player mute sync execute inside YouTube's JS context.
+ * FocusFeed - Page-Context Ad Skip Helper (ad_page_helper.js)
+ * Runs in the page MAIN world so skip clicks execute directly inside YouTube's JS context.
  */
 (function () {
   'use strict';
@@ -62,34 +62,5 @@
         target.setAttribute('data-ff-skip-handled', '1');
       }
     }
-  }, true);
-
-  document.addEventListener('ff-ad-audio-request', (event) => {
-    const player = document.querySelector('[data-ff-audio-target="1"]') ||
-                   document.getElementById('movie_player') ||
-                   document.querySelector('.html5-video-player');
-    if (!player) return;
-    player.removeAttribute('data-ff-audio-target');
-
-    const action = event && event.detail && event.detail.action;
-    try {
-      if (action === 'query') {
-        const muted = typeof player.isMuted === 'function'
-          ? Boolean(player.isMuted())
-          : Boolean((player.querySelector('video') || {}).muted);
-        player.setAttribute('data-ff-player-muted', muted ? 'true' : 'false');
-        player.setAttribute('data-ff-audio-handled', '1');
-      } else if (action === 'mute') {
-        if (typeof player.mute === 'function') {
-          player.mute();
-          player.setAttribute('data-ff-audio-handled', '1');
-        }
-      } else if (action === 'unmute') {
-        if (typeof player.unMute === 'function') {
-          player.unMute();
-          player.setAttribute('data-ff-audio-handled', '1');
-        }
-      }
-    } catch (_) {}
   }, true);
 })();

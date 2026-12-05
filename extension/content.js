@@ -850,7 +850,7 @@
   }
 
   // =========================================================================
-  // 8. YouTube Video Ad Auto-Skip, Auto-Mute & Fast-Forward Engine
+  // 8. YouTube Video Ad Auto-Skip & Fast-Forward Engine
   // =========================================================================
   const AD_SELECTORS = {
     activeAdPlayer: [
@@ -929,8 +929,6 @@
     inAd: false,
     sawAdShowingClass: false,
     adStartedAt: 0,
-    preAdMuted: null,
-    didMute: false,
     savedPlaybackRate: null,
     video: null,
     skipClickedAt: 0,
@@ -949,6 +947,7 @@
   let observedAdPlayer = null;
   let adPlayerObserver = null;
   let adCheckQueued = false;
+  let adFastPollTimer = null;
   let isApplyingAdMedia = false;
 
   /**
@@ -1118,7 +1117,7 @@
     }
 
     // If this ad session entered via .ad-showing/.ad-interrupting and YouTube just removed it,
-    // treat the ad as ended immediately so fading overlays never delay unmuting or rate restore.
+    // treat the ad as ended immediately so fading overlays never delay restoring playback state.
     if (adState.inAd && adState.sawAdShowingClass) {
       return false;
     }
@@ -1274,89 +1273,14 @@
     }
   }
 
-  function sendPlayerAudioRequest(player, action) {
-    if (!player) return { handled: false, muted: null };
-    try {
-      player.setAttribute('data-ff-audio-target', '1');
-      player.removeAttribute('data-ff-audio-handled');
-      player.removeAttribute('data-ff-player-muted');
-      document.dispatchEvent(new CustomEvent('ff-ad-audio-request', { detail: { action } }));
-      const handled = player.getAttribute('data-ff-audio-handled') === '1';
-      const mutedAttr = player.getAttribute('data-ff-player-muted');
-      player.removeAttribute('data-ff-audio-target');
-      player.removeAttribute('data-ff-audio-handled');
-      player.removeAttribute('data-ff-player-muted');
-      return {
-        handled,
-        muted: mutedAttr === 'true' ? true : (mutedAttr === 'false' ? false : null)
-      };
-    } catch (_) {
-      try {
-        player.removeAttribute('data-ff-audio-target');
-        player.removeAttribute('data-ff-audio-handled');
-        player.removeAttribute('data-ff-player-muted');
-      } catch (__) {}
-      return { handled: false, muted: null };
-    }
-  }
-
-  function muteAdVideo(video, player) {
-    if (!video) return;
-    if (adState.preAdMuted === null) {
-      const stateQuery = sendPlayerAudioRequest(player, 'query');
-      adState.preAdMuted = stateQuery.muted !== null ? stateQuery.muted : Boolean(video.muted);
-    }
-
-    const targets = player ? Array.from(player.querySelectorAll('video')) : [video];
-    if (!targets.includes(video)) targets.push(video);
-
-    isApplyingAdMedia = true;
-    try {
-      const stateQuery = sendPlayerAudioRequest(player, 'query');
-      if (stateQuery.muted === false || !video.muted) {
-        sendPlayerAudioRequest(player, 'mute');
+  function syncAdFastPoll(active) {
+    if (active && config.enabled && config.adSkip) {
+      if (!adFastPollTimer) {
+        adFastPollTimer = setInterval(processAdPlayback, 50);
       }
-      for (let i = 0; i < targets.length; i++) {
-        const v = targets[i];
-        if (v && !v.muted) {
-          v.muted = true;
-          adState.didMute = true;
-        }
-      }
-      if (stateQuery.muted === false && !adState.preAdMuted) {
-        adState.didMute = true;
-      }
-    } finally {
-      isApplyingAdMedia = false;
-    }
-  }
-
-  function unmuteAdVideo(video, player) {
-    if (!adState.didMute) {
-      adState.preAdMuted = null;
-      return;
-    }
-    const restoreMuted = Boolean(adState.preAdMuted);
-    const targets = [];
-    if (video) targets.push(video);
-    if (adState.video && adState.video !== video) targets.push(adState.video);
-    if (player) {
-      const playerVideos = player.querySelectorAll('video');
-      for (let i = 0; i < playerVideos.length; i++) {
-        if (!targets.includes(playerVideos[i])) targets.push(playerVideos[i]);
-      }
-    }
-
-    isApplyingAdMedia = true;
-    try {
-      sendPlayerAudioRequest(player, restoreMuted ? 'mute' : 'unmute');
-      for (let i = 0; i < targets.length; i++) {
-        if (targets[i]) targets[i].muted = restoreMuted;
-      }
-      adState.didMute = false;
-      adState.preAdMuted = null;
-    } finally {
-      isApplyingAdMedia = false;
+    } else if (adFastPollTimer) {
+      clearInterval(adFastPollTimer);
+      adFastPollTimer = null;
     }
   }
 
@@ -1396,10 +1320,10 @@
     adState.fallbackBoostActive = false;
   }
 
-  function restoreAdMediaState(currentVideo, player) {
+  function restoreAdMediaState(currentVideo) {
     const target = currentVideo || adState.video;
-    unmuteAdVideo(target, player);
     restoreAdPlaybackRate(target);
+    syncAdFastPoll(false);
 
     adState.inAd = false;
     adState.sawAdShowingClass = false;
@@ -1416,16 +1340,16 @@
     try {
       const { player, video } = getActivePlayerAndVideo();
 
-      if (!config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) {
-        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
-          restoreAdMediaState(video, player);
+      if (!config.enabled || (!config.adSkip && !config.adFastForward)) {
+        if (adState.inAd || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(video);
         }
         return;
       }
 
       if (!player || !video) {
-        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
-          restoreAdMediaState(null, player);
+        if (adState.inAd || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(null);
         }
         return;
       }
@@ -1436,8 +1360,8 @@
 
       const adShowing = isVideoAdActive(player);
       if (!adShowing) {
-        if (adState.inAd || adState.didMute || adState.savedPlaybackRate !== null) {
-          restoreAdMediaState(video, player);
+        if (adState.inAd || adState.savedPlaybackRate !== null) {
+          restoreAdMediaState(video);
         }
         if (isFinite(video.currentTime)) adState.lastNormalTime = video.currentTime;
         if (isFinite(video.duration) && video.duration > 0) adState.lastNormalDuration = video.duration;
@@ -1468,18 +1392,13 @@
       }
       if (dur > 0) adState.lastObservedDuration = dur;
 
-      // 1. Auto-Mute Video Ads
-      if (config.adMute) {
-        muteAdVideo(video, player);
-      } else {
-        unmuteAdVideo(video, player);
-      }
+      syncAdFastPoll(true);
 
-      // 2. Auto-Skip Video Ads: Wait through greyed-out timer, then remove ad once Skip is clickable
+      // 1. Auto-Skip Video Ads: Wait through greyed-out timer, then remove ad the instant Skip is clickable
       if (config.adSkip) {
         const skipBtn = findVisibleSkipButton(player);
         if (skipBtn) {
-          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 350) {
+          if (skipBtn !== adState.lastClickedBtn || (now - adState.lastSkipClickAt) >= 250) {
             triggerSkipButtonClick(skipBtn);
             adState.lastClickedBtn = skipBtn;
             adState.lastSkipClickAt = now;
@@ -1488,10 +1407,10 @@
             }
           }
 
-          // Fallback when Skip is already clickable and YouTube ignored synthetic click (>= 350ms)
+          // Fallback when Skip is already clickable and YouTube ignored synthetic click (>= 250ms)
           const clickIgnored = Boolean(
             adState.skipClickedAt &&
-            (now - adState.skipClickedAt) >= 350
+            (now - adState.skipClickedAt) >= 250
           );
 
           if (clickIgnored) {
@@ -1506,7 +1425,7 @@
               !stillOnMainTimeline &&
               !video.seeking &&
               adState.fallbackSeekAttempts < 2 &&
-              (now - adState.lastFallbackSeekAt) >= 350
+              (now - adState.lastFallbackSeekAt) >= 250
             ) {
               adState.fallbackBoostActive = true;
               const targetTime = adState.fallbackSeekAttempts === 0 ? Math.max(0, dur - 0.1) : dur;
@@ -1539,7 +1458,7 @@
 
       adState.lastObservedTime = isFinite(video.currentTime) ? video.currentTime : cur;
 
-      // 3. Ad Fast-Forward (or fallback boost if clickable skip was ignored)
+      // 2. Ad Fast-Forward (or fallback boost if clickable skip was ignored)
       const ffRate = parseFloat(config.adFastForwardRate) || 4;
       if (config.adFastForward && ffRate > 1) {
         const targetRate = adState.fallbackBoostActive ? Math.max(ffRate, 16) : ffRate;
@@ -1558,6 +1477,15 @@
     requestAnimationFrame(processAdPlayback);
   }
 
+  function isAdUiMutationTarget(target) {
+    if (!target) return false;
+    const el = target.nodeType === Node.ELEMENT_NODE ? target : target.parentElement;
+    if (!el || !el.closest) return false;
+    return Boolean(
+      el.closest('.video-ads, .ytp-ad-module, .ytp-skip-ad, .ytp-ad-skip-button-slot, .ytp-ad-player-overlay-layout__skip-or-preview-container, .ytp-ad-player-overlay-skip-or-preview')
+    );
+  }
+
   function ensureAdPlayerObserver() {
     const { player } = getActivePlayerAndVideo();
     if (!player || player === observedAdPlayer) return;
@@ -1567,29 +1495,24 @@
     }
     observedAdPlayer = player;
     adPlayerObserver = new MutationObserver((mutations) => {
-      if (!config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) return;
+      if (!config.enabled || (!config.adSkip && !config.adFastForward)) return;
       const hasAdClass = player.classList.contains('ad-showing') || player.classList.contains('ad-interrupting');
-      // Run immediately (synchronously, without rAF lag or background-tab throttling) on ad start/end class changes
       if (hasAdClass !== adState.inAd) {
         processAdPlayback();
         return;
       }
-      if (adState.inAd) {
-        queueAdCheck();
-        return;
-      }
+
       for (let i = 0; i < mutations.length; i++) {
         const m = mutations[i];
-        if (
-          m.type === 'childList' ||
-          (m.target && m.target.closest && m.target.closest('.video-ads, .ytp-ad-module')) ||
-          (m.target && m.target.parentElement && m.target.parentElement.closest && m.target.parentElement.closest('.video-ads, .ytp-ad-module'))
-        ) {
-          if (isVideoAdActive(player)) {
-            processAdPlayback();
-          }
-          break;
+        if (isAdUiMutationTarget(m.target)) {
+          // Run synchronously (0ms delay) whenever ad overlay or skip button UI mutates
+          processAdPlayback();
+          return;
         }
+      }
+
+      if (adState.inAd) {
+        queueAdCheck();
       }
     });
     adPlayerObserver.observe(player, {
@@ -1611,7 +1534,6 @@
   function applyStoredConfig(stored) {
     config = Object.assign({}, DEFAULT_CONFIG, stored);
     if (typeof config.adSkip !== 'boolean') config.adSkip = DEFAULT_CONFIG.adSkip;
-    if (typeof config.adMute !== 'boolean') config.adMute = DEFAULT_CONFIG.adMute;
     if (typeof config.adFastForward !== 'boolean') config.adFastForward = DEFAULT_CONFIG.adFastForward;
     if (config.fields && typeof config.fields === 'object') {
       for (const [id, defaultField] of Object.entries(DEFAULT_FIELDS)) {
@@ -1630,7 +1552,7 @@
       checkShortsRedirect(config);
       // Re-evaluate all visible/checked cards immediately
       filterAllCards(true);
-      // Re-evaluate active ad playback immediately (including restoring mute/rate if disabled)
+      // Re-evaluate active ad playback immediately (including restoring rate if disabled)
       processAdPlayback();
     });
   });
@@ -1682,12 +1604,13 @@
         onDomReady();
       }
 
-      // React immediately to video metadata, playback, mute, or rate resets during ad playback
+      // React immediately to video metadata, playback, time, or rate changes during ad playback
       const onAdVideoEvent = (e) => {
-        if (isApplyingAdMedia || !config.enabled || (!config.adSkip && !config.adMute && !config.adFastForward)) return;
+        if (isApplyingAdMedia || !config.enabled || (!config.adSkip && !config.adFastForward)) return;
         if (e.target && e.target.tagName === 'VIDEO') {
           ensureAdPlayerObserver();
-          if (e.type === 'ratechange' || e.type === 'volumechange' || e.type === 'play' || e.type === 'playing') {
+          if (e.type === 'timeupdate' && !adState.inAd) return;
+          if (e.type === 'ratechange' || e.type === 'play' || e.type === 'playing' || (e.type === 'timeupdate' && adState.inAd)) {
             processAdPlayback();
           } else {
             queueAdCheck();
@@ -1699,29 +1622,20 @@
       document.addEventListener('play', onAdVideoEvent, true);
       document.addEventListener('playing', onAdVideoEvent, true);
       document.addEventListener('ratechange', onAdVideoEvent, true);
-      document.addEventListener('volumechange', onAdVideoEvent, true);
+      document.addEventListener('timeupdate', onAdVideoEvent, true);
       document.addEventListener('ended', onAdVideoEvent, true);
 
-      // Start continuous background ad detection, auto-skip, auto-mute, and fast-forward processing
+      // Start continuous background ad detection, auto-skip, and fast-forward processing
       setInterval(() => {
         ensureAdPlayerObserver();
         processAdPlayback();
       }, 150);
     });
 
-    // 2. Attach SPA Navigation & Unload Listeners (YouTube Custom Events)
-    const restoreAudioOnExit = () => {
-      if (adState.didMute) {
-        const { player, video } = getActivePlayerAndVideo();
-        unmuteAdVideo(video, player);
-      }
-    };
+    // 2. Attach SPA Navigation Listeners (YouTube Custom Events)
     window.addEventListener('yt-navigate-start', () => {
-      restoreAudioOnExit();
       checkShortsRedirect(config);
     });
-    window.addEventListener('pagehide', restoreAudioOnExit);
-    window.addEventListener('beforeunload', restoreAudioOnExit);
     window.addEventListener('yt-navigate-finish', handleSpaNavigation);
     window.addEventListener('popstate', handleSpaNavigation);
   }
